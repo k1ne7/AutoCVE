@@ -5,6 +5,7 @@
 import httpx
 from typing import Optional
 from ..base_adapter import BaseLLMAdapter
+from ..metering import metered_completion
 from ..types import LLMConfig, LLMRequest, LLMResponse, LLMError, LLMProvider, LLMUsage
 
 
@@ -78,6 +79,7 @@ class BaiduAdapter(BaseLLMAdapter):
             api_response = getattr(error, 'api_response', None)
             self.handle_error(error, "百度文心一言 API调用失败", api_response=api_response)
     
+    @metered_completion
     async def _send_request(self, request: LLMRequest) -> LLMResponse:
         """发送请求"""
         access_token = await self._get_access_token()
@@ -127,6 +129,7 @@ class BaiduAdapter(BaseLLMAdapter):
         usage = None
         if "usage" in data:
             usage = LLMUsage(
+                raw_usage=dict(data["usage"]),
                 prompt_tokens=data["usage"].get("prompt_tokens", 0),
                 completion_tokens=data["usage"].get("completion_tokens", 0),
                 total_tokens=data["usage"].get("total_tokens", 0)
@@ -152,9 +155,3 @@ class BaiduAdapter(BaseLLMAdapter):
                 provider=LLMProvider.BAIDU
             )
         return True
-
-
-
-
-
-

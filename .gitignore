@@ -214,3 +214,8 @@ backend/pytest-cache-files-*/
 # 审计的项目
 /projects/*
 !/projects/.gitkeep
+
+# Local deployment configuration and private diagnostics
+.tools/
+backend/github-network.json
+docker-compose.features.local.yml

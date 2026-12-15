@@ -231,6 +231,8 @@ async def _prepare_project_workspace(
     db: AsyncSession,
     user_id: str,
     refresh: bool = False,
+    event_emitter: Optional[Any] = None,
+    download_poll: Optional[Any] = None,
 ) -> Optional[str]:
     if project.source_type == "repository" and not project.repository_url:
         workspace_root = Path(settings.MANAGED_PROJECTS_ROOT).resolve() / ".auditai_workspaces" / "projects" / str(project.id)
@@ -254,7 +256,8 @@ async def _prepare_project_workspace(
         gitlab_token=tokens.get("gitlab"),
         gitea_token=tokens.get("gitea"),
         ssh_private_key=ssh_private_key,
-        event_emitter=None,
+        event_emitter=event_emitter,
+        download_poll=download_poll,
         workspace_scope="project",
         refresh=refresh,
     )

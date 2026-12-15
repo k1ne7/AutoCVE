@@ -342,7 +342,7 @@ async def scan_repo_task(task_id: str, db_session_factory, user_config: dict = N
             await db.commit()
             
             # 创建使用用户配置的LLM服务实例
-            llm_service = LLMService(user_config=user_config or {})
+            llm_service = LLMService(user_config=user_config or {}, usage_task_id="", usage_user_id=str(task.created_by))
 
             # 2. 获取项目信息
             project = await db.get(Project, task.project_id)

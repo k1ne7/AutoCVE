@@ -7,6 +7,7 @@ from urllib.parse import quote
 import httpx
 
 from ..base_adapter import BaseLLMAdapter
+from ..metering import metered_completion
 from ..protocols.transforms import gemini_native_payload
 from ..types import DEFAULT_BASE_URLS, LLMConfig, LLMError, LLMProvider, LLMRequest, LLMResponse, LLMUsage
 
@@ -26,6 +27,7 @@ class GeminiNativeAdapter(BaseLLMAdapter):
             api_response = getattr(error, "api_response", None)
             self.handle_error(error, "Gemini Native API call failed", api_response=api_response)
 
+    @metered_completion
     async def _send_request(self, request: LLMRequest) -> LLMResponse:
         payload = gemini_native_payload(request, model=self.config.model)
         payload.pop("model", None)
@@ -88,9 +90,10 @@ class GeminiNativeAdapter(BaseLLMAdapter):
     def _usage_from_payload(usage: dict[str, Any]) -> LLMUsage | None:
         if not usage:
             return None
-        prompt_tokens = int(usage.get("promptTokenCount") or 0)
-        completion_tokens = int(usage.get("candidatesTokenCount") or 0)
+        prompt_tokens = int(usage.get("promptTokenCount") or 0) + int(usage.get("toolUsePromptTokenCount") or 0)
+        completion_tokens = int(usage.get("candidatesTokenCount") or 0) + int(usage.get("thoughtsTokenCount") or 0)
         return LLMUsage(
+            raw_usage=dict(usage),
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             total_tokens=int(usage.get("totalTokenCount") or prompt_tokens + completion_tokens),

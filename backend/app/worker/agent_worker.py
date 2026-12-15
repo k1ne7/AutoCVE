@@ -41,7 +41,12 @@ async def run_worker() -> None:
         max_tries=WorkerSettings.max_tries,
         retry_jobs=WorkerSettings.retry_jobs,
     )
-    await worker.async_run()
+    from app.services.llm.usage_recorder import flush_usage
+
+    try:
+        await worker.async_run()
+    finally:
+        await flush_usage()
 
 
 async def execute_agent_task_job(ctx: dict[str, Any], task_id: str) -> None:
@@ -49,7 +54,21 @@ async def execute_agent_task_job(ctx: dict[str, Any], task_id: str) -> None:
     await execute_agent_task(task_id)
 
 
+async def flush_token_usage_on_shutdown(ctx: dict[str, Any]) -> None:
+    from app.services.llm.usage_recorder import flush_usage
+
+    await flush_usage()
+
+
+async def replay_token_usage_on_startup(ctx: dict[str, Any]) -> None:
+    from app.services.llm.usage_recorder import replay_usage
+
+    await replay_usage()
+
+
 class WorkerSettings:
+    on_startup = replay_token_usage_on_startup
+    on_shutdown = flush_token_usage_on_shutdown
     functions = [func(execute_agent_task_job, name=AGENT_TASK_JOB_NAME)]
     redis_settings = RedisSettings.from_dsn(settings.REDIS_URL)
     queue_name = settings.AGENT_TASK_QUEUE_NAME

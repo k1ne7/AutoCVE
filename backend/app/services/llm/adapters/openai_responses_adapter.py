@@ -6,6 +6,7 @@ from typing import Any
 import httpx
 
 from ..base_adapter import BaseLLMAdapter
+from ..metering import metered_completion
 from ..protocols.transforms import openai_responses_payload
 from ..types import DEFAULT_BASE_URLS, LLMConfig, LLMError, LLMProvider, LLMRequest, LLMResponse, LLMUsage
 
@@ -25,6 +26,7 @@ class OpenAIResponsesAdapter(BaseLLMAdapter):
             api_response = getattr(error, "api_response", None)
             self.handle_error(error, "OpenAI Responses API call failed", api_response=api_response)
 
+    @metered_completion
     async def _send_request(self, request: LLMRequest) -> LLMResponse:
         response = await self.client.post(
             self._responses_url(),
@@ -91,6 +93,7 @@ class OpenAIResponsesAdapter(BaseLLMAdapter):
         prompt_tokens = int(usage.get("input_tokens") or 0)
         completion_tokens = int(usage.get("output_tokens") or 0)
         return LLMUsage(
+            raw_usage=dict(usage),
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             total_tokens=int(usage.get("total_tokens") or prompt_tokens + completion_tokens),

@@ -545,7 +545,7 @@ async def _build_direct_runtime_context(
     sandbox_manager = SandboxManager()
     await sandbox_manager.initialize()
 
-    llm_service = LLMService(user_config=_build_agent_user_config(user_config, "finding"))
+    llm_service = LLMService(user_config=_build_agent_user_config(user_config, "finding"), usage_task_id="", usage_user_id=str(current_user.id))
     tools = await _initialize_tools(
         resolved_workspace_root,
         llm_service,

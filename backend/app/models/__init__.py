@@ -1,4 +1,4 @@
-﻿from .user import User
+from .user import User
 from .user_config import UserConfig
 from .project import Project, ProjectMember
 from .audit import AuditTask, AuditIssue
@@ -41,3 +41,4 @@ from .one_click_cve import (
     OneClickCveBatchStatus,
     OneClickCveProjectStatus,
 )
+from .llm_usage import LLMUsageRecord

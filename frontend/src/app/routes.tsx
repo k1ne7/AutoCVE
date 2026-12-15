@@ -1,4 +1,4 @@
-﻿import type { ReactNode } from 'react';
+import type { ReactNode } from 'react';
 
 import Account from '@/pages/Account';
 import AdminDashboard from '@/pages/AdminDashboard';
@@ -14,6 +14,7 @@ import Projects from '@/pages/Projects';
 import ReportTemplatesPage from '@/pages/ReportTemplatesPage';
 import SkillsManager from '@/pages/SkillsManager';
 import TaskDetail from '@/pages/TaskDetail';
+import TokenUsage from '@/pages/TokenUsage';
 import VulnerabilityManagement from '@/pages/VulnerabilityManagement';
 
 export interface RouteConfig {
@@ -35,6 +36,7 @@ const routes: RouteConfig[] = [
   { name: '一键CVE', labelKey: "routes.oneClickCve", path: '/one-click-cve', element: <OneClickCVE />, visible: true },
   { name: '项目详情', labelKey: "routes.projectDetail", path: '/projects/:id', element: <ProjectDetail />, visible: false },
   { name: '审计任务', labelKey: "routes.auditTasks", path: '/audit-tasks', element: <AuditTasks />, visible: true },
+  { name: '用量统计', labelKey: "routes.tokenUsage", path: '/token-usage', element: <TokenUsage />, visible: true },
   { name: '任务详情', labelKey: "routes.taskDetail", path: '/tasks/:id', element: <TaskDetail />, visible: false },
   { name: 'Skills管理', labelKey: "routes.skills", path: '/skills', element: <SkillsManager />, visible: true },
   { name: '报告模板', labelKey: "routes.reportTemplates", path: '/report-templates', element: <ReportTemplatesPage />, visible: false },

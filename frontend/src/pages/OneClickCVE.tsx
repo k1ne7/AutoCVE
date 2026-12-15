@@ -135,6 +135,12 @@ export default function OneClickCVE() {
   const [targetCount, setTargetCount] = useState("5");
   const [targetCountError, setTargetCountError] = useState("");
   const [preferSecurityAdvisory, setPreferSecurityAdvisory] = useState(true);
+  const [userPrompt, setUserPrompt] = useState("");
+  const [minStars, setMinStars] = useState("");
+  const [filterLanguage, setFilterLanguage] = useState("");
+  const [filterKeywords, setFilterKeywords] = useState("");
+  const [minCvss, setMinCvss] = useState("");
+  const [minSeverity, setMinSeverity] = useState("");
   const [batches, setBatches] = useState<OneClickCveBatch[]>([]);
   const [selectedBatchId, setSelectedBatchId] = useState("");
   const [selectedBatch, setSelectedBatch] = useState<OneClickCveBatch | null>(null);
@@ -193,7 +199,31 @@ export default function OneClickCVE() {
     }
   }
 
+  const promptLength = Array.from(userPrompt.trim()).length;
+  const promptError = promptLength > 4000 ? "内容超过 4000 字，请缩短后提交。已保留全部输入。" : "";
+  const starsError = minStars && (!Number.isInteger(Number(minStars)) || Number(minStars) < 0 || Number(minStars) > 10_000_000)
+    ? "请输入 0 到 10000000 之间的整数" : "";
+  const languageError = Array.from(filterLanguage.trim()).length > 40 ? "最多输入 40 字" : "";
+  const scoreError = minCvss && (!Number.isFinite(Number(minCvss)) || Number(minCvss) < 0 || Number(minCvss) > 10)
+    ? "请输入 0 到 10 之间的数字" : "";
+  const keywords = [...new Set(filterKeywords.split(/[,，]/).map((item) => item.trim()).filter(Boolean))];
+  const keywordError = keywords.length > 8 ? "最多填写 8 个不同关键词" :
+    keywords.some((item) => /["():]/.test(item)) ? "关键词不能包含双引号、括号或冒号" : "";
+  const invalid = Boolean(promptError || starsError || languageError || scoreError || keywordError);
+
+  function closeDialog() {
+    setDialogOpen(false);
+    setUserPrompt("");
+    setMinStars("");
+    setFilterLanguage("");
+    setFilterKeywords("");
+    setMinCvss("");
+    setMinSeverity("");
+    setTargetCountError("");
+  }
+
   async function startBatch() {
+    if (invalid || starting) return;
     const requestedCount = Number(targetCount);
     if (!Number.isInteger(requestedCount) || requestedCount < TARGET_COUNT_MIN || requestedCount > TARGET_COUNT_MAX) {
       const message = "请输入 1-10 之间的整数";
@@ -204,8 +234,20 @@ export default function OneClickCVE() {
 
     try {
       setStarting(true);
-      const created = await createOneClickCveBatch(requestedCount, preferSecurityAdvisory);
-      setDialogOpen(false);
+      const guidance = {
+        prompt: userPrompt.trim() || undefined,
+        min_stars: minStars.trim() ? Number(minStars) : null,
+        language: filterLanguage.trim() || null,
+        keywords,
+        min_cvss: minCvss.trim() ? Number(minCvss) : null,
+        min_severity: minSeverity || null,
+      };
+      const created = await createOneClickCveBatch(
+        requestedCount,
+        preferSecurityAdvisory,
+        guidance
+      );
+      closeDialog();
       setSelectedBatchId(created.id);
       setSelectedBatch(created);
       setBatches((current) => [created, ...current.filter((item) => item.id !== created.id)]);
@@ -364,6 +406,25 @@ export default function OneClickCVE() {
               <MetricTile label="Reportable" value={batchStats.reportable} icon={<BadgeCheck className="h-4 w-4" />} tone="emerald" />
             </div>
 
+            {selectedBatch && (
+              <details key={selectedBatch.id} className="rounded-2xl border bg-white p-4">
+                <summary className="cursor-pointer font-medium">启动配置（只读）</summary>
+                <p className="mt-3 text-sm">初始提示词</p>
+                <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words text-sm">
+                  {selectedBatch.user_prompt || "未填写"}
+                </pre>
+                <dl className="mt-3 grid grid-cols-2 gap-2 text-sm">
+                  <dt>项目 star 下限</dt><dd>{String(selectedBatch.filters_json?.min_stars ?? "默认")}</dd>
+                  <dt>项目语言</dt><dd>{String(selectedBatch.filters_json?.language || "未填写")}</dd>
+                  <dt>关键词</dt><dd className="break-words">{Array.isArray(selectedBatch.filters_json?.keywords)
+                    ? selectedBatch.filters_json.keywords.join("、") || "未填写" : "未填写"}</dd>
+                  <dt>CVSS 下限</dt><dd>{String(selectedBatch.filters_json?.min_cvss ?? "未填写")}</dd>
+                  <dt>最低等级</dt><dd>{String(selectedBatch.filters_json?.min_severity || "未填写")}</dd>
+                </dl>
+                <p className="mt-2 text-xs text-muted-foreground">已保存的启动配置。历史未保存的内容无法还原。</p>
+              </details>
+            )}
+
             <section className="rounded-[24px] border border-[#d7e4dc] bg-white/95 p-5 shadow-[0_18px_46px_rgba(61,85,75,0.08)] backdrop-blur">
               {selectedBatch ? (
                 <div className="space-y-4">
@@ -435,9 +496,9 @@ export default function OneClickCVE() {
         </section>
       </div>
 
-      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="overflow-hidden rounded-[24px] border border-[#d3e3da] bg-[#fbfdfb] p-0 shadow-[0_26px_80px_rgba(32,50,41,0.2)] sm:max-w-[520px]">
-          <div className="border-b border-[#e4eee8] bg-[linear-gradient(135deg,#ffffff_0%,#f2f8f4_100%)] px-6 pb-5 pt-6">
+      <Dialog open={dialogOpen} onOpenChange={(open) => { if (!open && !starting) closeDialog(); }}>
+        <DialogContent className="overflow-hidden rounded-[24px] border border-[#d3e3da] bg-[#fbfdfb] p-0 shadow-[0_26px_80px_rgba(32,50,41,0.2)] sm:max-w-[560px] max-h-[90dvh] flex flex-col gap-0">
+          <div className="shrink-0 border-b border-[#e4eee8] bg-[linear-gradient(135deg,#ffffff_0%,#f2f8f4_100%)] px-6 pb-5 pt-6">
             <DialogHeader className="space-y-3 text-left">
               <div className="flex items-start gap-3">
                 <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-[#bfe4cd] bg-white text-[#32754c] shadow-[0_14px_28px_rgba(63,119,79,0.16)]">
@@ -453,7 +514,13 @@ export default function OneClickCVE() {
             </DialogHeader>
           </div>
 
-          <div className="space-y-4 px-6 py-5">
+          <div
+            role="region"
+            aria-label="启动配置表单"
+            tabIndex={0}
+            className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+          >
+          <fieldset disabled={starting} className="min-w-0 space-y-4 border-0 px-6 py-5">
             <div className="rounded-[18px] border border-[#dbe8e1] bg-white p-4 shadow-[0_12px_32px_rgba(53,74,62,0.08)]">
               <div className="mb-2 flex items-center justify-between gap-3">
                 <label className="text-sm font-semibold text-slate-900">目标漏洞数量</label>
@@ -497,13 +564,103 @@ export default function OneClickCVE() {
                 />
               </div>
             </div>
+
+            <div className="rounded-[18px] border border-[#dbe8e1] bg-white p-4 shadow-[0_12px_32px_rgba(53,74,62,0.08)]">
+              <div className="mb-2 flex items-center justify-between gap-3">
+                <label className="text-sm font-semibold text-slate-900">初始提示词（可选）</label>
+                <span className="rounded-full border border-[#d8e6de] bg-[#f7fbf8] px-2.5 py-1 text-xs font-medium text-[#5f7567]">
+                  {promptLength}/4000
+                </span>
+              </div>
+              <textarea
+                aria-invalid={Boolean(promptError)}
+                value={userPrompt}
+                onChange={(event) => setUserPrompt(event.target.value)}
+                rows={5}
+                placeholder="描述本次想挖的方向和要求，例如：&#10;· 这次专注 Web 后台管理系统的鉴权绕过和越权&#10;· 重点看文件上传、模板渲染、命令执行相关代码&#10;· 必须是未授权攻击者能从外部触发的问题"
+                className="w-full resize-y rounded-2xl border border-[#cfded5] bg-[#fbfdfb] p-3 text-sm leading-6 text-slate-900 shadow-inner outline-none transition focus:border-[#6d9a76] focus:ring-2 focus:ring-[#6d9a76]/30"
+              />
+              {promptError && <p role="alert" className="mt-1 text-xs text-red-600">{promptError}</p>}
+              <div className="mt-2 text-xs text-slate-500">
+                这段内容会保存为本批次的补充要求，传入每个项目首轮 Finding 消息。模型遵循情况需要结合执行记录核对。
+              </div>
+            </div>
+
+            <div className="rounded-[18px] border border-[#dbe8e1] bg-white p-4 shadow-[0_12px_32px_rgba(53,74,62,0.08)]">
+              <div className="mb-3 text-sm font-semibold text-slate-900">挖掘约束（可选）</div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">项目 star 下限</label>
+                  <Input
+                    type="number"
+                    min={0}
+                    value={minStars}
+                    onChange={(event) => setMinStars(event.target.value)}
+                    placeholder="默认 1000"
+                    className="h-10 rounded-xl border-[#cfded5] bg-[#fbfdfb] text-sm"
+                  />
+                  {starsError && <p role="alert" className="mt-1 text-xs text-red-600">{starsError}</p>}
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">项目语言</label>
+                  <Input
+                    value={filterLanguage}
+                    onChange={(event) => setFilterLanguage(event.target.value)}
+                    placeholder="如 python / javascript"
+                    className="h-10 rounded-xl border-[#cfded5] bg-[#fbfdfb] text-sm"
+                  />
+                  {languageError && <p role="alert" className="mt-1 text-xs text-red-600">{languageError}</p>}
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">CVSS 下限</label>
+                  <Input
+                    type="number"
+                    min={0}
+                    max={10}
+                    step={0.1}
+                    value={minCvss}
+                    onChange={(event) => setMinCvss(event.target.value)}
+                    placeholder="如 7.0"
+                    className="h-10 rounded-xl border-[#cfded5] bg-[#fbfdfb] text-sm"
+                  />
+                  {scoreError && <p role="alert" className="mt-1 text-xs text-red-600">{scoreError}</p>}
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">最低漏洞等级</label>
+                  <select
+                    value={minSeverity}
+                    onChange={(event) => setMinSeverity(event.target.value)}
+                    className="h-10 w-full rounded-xl border border-[#cfded5] bg-[#fbfdfb] px-3 text-sm text-slate-900 outline-none focus:border-[#6d9a76]"
+                  >
+                    <option value="">不限</option>
+                    <option value="critical">仅 Critical</option>
+                    <option value="high">High 及以上</option>
+                    <option value="medium">Medium 及以上</option>
+                    <option value="low">Low 及以上</option>
+                  </select>
+                </div>
+              </div>
+              <div className="mt-3">
+                <label className="mb-1 block text-xs font-medium text-slate-600">
+                  关键词（逗号分隔，会同时用于搜索和审计聚焦）
+                </label>
+                <Input
+                  value={filterKeywords}
+                  onChange={(event) => setFilterKeywords(event.target.value)}
+                  placeholder="如 upload, template, auth"
+                  className="h-10 rounded-xl border-[#cfded5] bg-[#fbfdfb] text-sm"
+                />
+                {keywordError && <p role="alert" className="mt-1 text-xs text-red-600">{keywordError}</p>}
+              </div>
+            </div>
+          </fieldset>
           </div>
 
-          <DialogFooter className="border-t border-[#e4eee8] bg-white/90 px-6 py-4">
+          <DialogFooter className="shrink-0 border-t border-[#e4eee8] bg-white/90 px-6 py-4">
             <Button
               variant="outline"
               className="h-11 rounded-2xl border-[#d7e4dc] bg-white px-5 shadow-sm"
-              onClick={() => setDialogOpen(false)}
+              onClick={closeDialog}
               disabled={starting}
             >
               取消
@@ -511,10 +668,10 @@ export default function OneClickCVE() {
             <Button
               className="h-11 rounded-2xl bg-[#5e7a63] px-6 text-white shadow-[0_12px_26px_rgba(80,112,86,0.28)] hover:bg-[#4e6a55]"
               onClick={startBatch}
-              disabled={starting}
+              disabled={starting || invalid}
             >
               {starting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
-              启动
+              {starting ? "提交中…" : "启动"}
             </Button>
           </DialogFooter>
         </DialogContent>

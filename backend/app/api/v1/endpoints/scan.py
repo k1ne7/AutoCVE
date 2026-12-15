@@ -57,7 +57,7 @@ async def process_zip_task(task_id: str, file_path: str, db_session_factory, use
             await db.commit()
             
             # 创建使用用户配置的LLM服务实例
-            llm_service = LLMService(user_config=user_config or {})
+            llm_service = LLMService(user_config=user_config or {}, usage_task_id="", usage_user_id=str(task.created_by))
 
             # Extract ZIP
             extract_dir = Path(f"/tmp/{task_id}")
@@ -443,7 +443,7 @@ async def instant_analysis(
     user_config = await get_user_config_dict(db, current_user.id)
     
     # 创建使用用户配置的LLM服务实例
-    llm_service = LLMService(user_config=user_config)
+    llm_service = LLMService(user_config=user_config, usage_task_id="", usage_user_id=str(current_user.id))
     
     start_time = datetime.now(timezone.utc)
     

@@ -963,7 +963,7 @@ async def _generate_managed_report_bundle_from_session(
     from app.services.llm.service import LLMService
 
     user_config = await _get_user_config(db, task.created_by)
-    llm_service = LLMService(user_config=user_config)
+    llm_service = LLMService(user_config=user_config, usage_task_id=str(task.id), usage_user_id=str(task.created_by))
     response = await llm_service.chat_completion(
         messages=[{"role": "user", "content": prompt}],
         agent_type="finding",
@@ -1041,7 +1041,7 @@ async def _auto_generate_managed_vulnerability_reports(
                 from app.services.llm.service import LLMService
 
                 user_config = await _get_user_config(db, task.created_by)
-                llm_service = LLMService(user_config=user_config)
+                llm_service = LLMService(user_config=user_config, usage_task_id=str(task.id), usage_user_id=str(task.created_by))
                 response = await llm_service.chat_completion(
                     messages=[{"role": "user", "content": prompt}],
                     agent_type="finding",
@@ -1192,6 +1192,7 @@ async def _execute_agent_task_impl(task_id: str):
         orchestrator = None
         project_root = None
         start_time = time.time()
+        usage_context = []
         try:
             task = await db.get(AgentTask, task_id, options=[selectinload(AgentTask.project)])
             if not task:
@@ -1204,6 +1205,12 @@ async def _execute_agent_task_impl(task_id: str):
 
             if task.status == AgentTaskStatus.CANCELLED or is_task_cancelled(task_id):
                 raise asyncio.CancelledError("Task cancelled before execution")
+
+            # 绑定上下文，供 token 用量记录归属到任务与用户
+            from app.services.agent.core.context import set_task_id, set_user_id
+
+            usage_context.append(set_task_id(str(task_id)))
+            usage_context.append(set_user_id(str(task.created_by or "")))
 
             task.status = AgentTaskStatus.RUNNING
             task.started_at = datetime.now(timezone.utc)
@@ -1298,13 +1305,13 @@ async def _execute_agent_task_impl(task_id: str):
                     return None
                 return parsed if parsed > 0 else None
 
-            orchestrator_llm_service = LLMService(user_config=build_agent_user_config("orchestrator"))
-            recon_llm_service = LLMService(user_config=build_agent_user_config("recon"))
-            analysis_llm_service = LLMService(user_config=build_agent_user_config("analysis"))
-            scan_llm_service = LLMService(user_config=build_agent_user_config("scan"))
-            triage_llm_service = LLMService(user_config=build_agent_user_config("triage"))
-            finding_llm_service = LLMService(user_config=build_agent_user_config("finding"))
-            verification_llm_service = LLMService(user_config=build_agent_user_config("verification"))
+            orchestrator_llm_service = LLMService(user_config=build_agent_user_config("orchestrator"), usage_task_id=str(task.id), usage_user_id=str(task.created_by))
+            recon_llm_service = LLMService(user_config=build_agent_user_config("recon"), usage_task_id=str(task.id), usage_user_id=str(task.created_by))
+            analysis_llm_service = LLMService(user_config=build_agent_user_config("analysis"), usage_task_id=str(task.id), usage_user_id=str(task.created_by))
+            scan_llm_service = LLMService(user_config=build_agent_user_config("scan"), usage_task_id=str(task.id), usage_user_id=str(task.created_by))
+            triage_llm_service = LLMService(user_config=build_agent_user_config("triage"), usage_task_id=str(task.id), usage_user_id=str(task.created_by))
+            finding_llm_service = LLMService(user_config=build_agent_user_config("finding"), usage_task_id=str(task.id), usage_user_id=str(task.created_by))
+            verification_llm_service = LLMService(user_config=build_agent_user_config("verification"), usage_task_id=str(task.id), usage_user_id=str(task.created_by))
             runtime_session_checkpoint_store = RuntimeSessionCheckpointStore(session_factory=async_session_factory)
             tools = await _initialize_tools(
                 project_root,
@@ -1397,6 +1404,8 @@ async def _execute_agent_task_impl(task_id: str):
                 global_workflow_config = await _get_raw_user_workflow_config(db, task.created_by)
             workflow_config = _merge_task_workflow_config(global_workflow_config, task.audit_scope)
             workflow_config["finding_runtime_stack"] = finding_runtime_stack
+            audit_scope = task.audit_scope if isinstance(task.audit_scope, dict) else {}
+            user_instructions = str(audit_scope.get("user_instructions") or "").strip()
             input_data = {
                 "project_id": str(project.id),
                 "project_info": project_info,
@@ -1410,6 +1419,8 @@ async def _execute_agent_task_impl(task_id: str):
                     "user_id": task.created_by,
                     "finding_runtime_stack": finding_runtime_stack,
                     "workflow": workflow_config,
+                    # 用户在一键 CVE 启动时填写的初始提示词
+                    "user_instructions": user_instructions,
                 },
                 "project_root": project_root,
                 "task_id": task_id,
@@ -1557,6 +1568,8 @@ async def _execute_agent_task_impl(task_id: str):
                 await db.commit()
             await event_emitter.emit_error(str(exc))
         finally:
+            for token in reversed(usage_context):
+                token.var.reset(token)
             try:
                 async with async_session_factory() as save_db:
                     await _save_agent_tree(save_db, task_id)
@@ -3355,6 +3368,7 @@ async def _get_project_root(
     event_emitter: Optional[Any] = None,
     workspace_scope: str = "project",
     refresh: bool = False,
+    download_poll: Optional[Any] = None,
 ) -> str:
     """Prepare a local working copy for the project."""
     import subprocess
@@ -3397,6 +3411,31 @@ async def _get_project_root(
             check_cancelled()
             await emit("Using persistent project source directory directly...")
             return select_effective_root(persistent_source)
+
+    if project.source_type == "repository" and project.repository_url:
+        parsed = urlparse(project.repository_url)
+        if parsed.scheme in {"http", "https"}:
+            if not validate_git_url(project.repository_url):
+                raise RuntimeError("Invalid repository URL")
+            reference = branch_name or project.default_branch or "main"
+            if not validate_branch_name(reference):
+                raise RuntimeError("Invalid repository branch or tag")
+            from app.services.repository_download import RepositoryDownloader
+
+            downloader = RepositoryDownloader(
+                os.path.join(workspace_root, ".repository_cache"),
+                owner=str(getattr(project, "owner_id", None) or project.id),
+                token=(github_token if parsed.hostname == "github.com" else
+                       gitlab_token if getattr(project, "repository_type", "") == "gitlab" else gitea_token),
+                emit=emit, check=check_cancelled, poll=download_poll,
+            )
+            target_dir = os.path.join(base_path, "repo")
+            if not refresh and await downloader.workspace_ready(project.repository_url, target_dir):
+                await emit("Reusing complete project workspace")
+                return select_effective_root(target_dir)
+            # Preserve the old workspace until a complete replacement is ready.
+            await downloader.prepare(project.repository_url, reference, target_dir)
+            return select_effective_root(target_dir)
 
     if refresh and os.path.exists(base_path):
         shutil.rmtree(base_path, ignore_errors=True)
@@ -3455,7 +3494,12 @@ async def _get_project_root(
             if branch:
                 cmd.extend(["--branch", branch])
             cmd.extend([auth_url, target_dir])
-            completed = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+            from app.services.github_network import github_git_environment
+
+            completed = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=600,
+                env=github_git_environment(repo_url),
+            )
             if completed.returncode != 0:
                 raise RuntimeError(completed.stderr.strip() or completed.stdout.strip() or "git clone failed")
         base_path = target_dir
@@ -3703,9 +3747,3 @@ async def generate_audit_report(
         extension = "html"
     filename = f"audit_report_{task.id[:8]}_{datetime.now().strftime('%Y%m%d')}.{extension}"
     return Response(report.content, media_type=media_type, headers={"Content-Disposition": f"attachment; filename={filename}"})
-
-
-
-
-
-

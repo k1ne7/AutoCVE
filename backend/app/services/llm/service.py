@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import asyncio
 import hashlib
@@ -15,6 +15,7 @@ from app.services.agent.core.retry import LLM_RETRY_CONFIG, RetryConfig, retry_w
 from .factory import LLMFactory
 from .protocols.registry import canonical_endpoint_protocol, canonical_tool_message_format
 from .types import DEFAULT_MODELS, LLMConfig, LLMMessage, LLMProvider, LLMRequest
+from .metering import usage_scope, scoped_stream
 
 try:
     from json_repair import repair_json
@@ -33,7 +34,9 @@ class LLMService:
     _provider_gap_locks: Dict[str, asyncio.Lock] = {}
     _provider_last_request_at: Dict[str, float] = {}
 
-    def __init__(self, user_config: Optional[Dict[str, Any]] = None):
+    def __init__(self, user_config: Optional[Dict[str, Any]] = None, *, usage_task_id: Optional[str] = None, usage_user_id: Optional[str] = None):
+        self._usage_task_id = usage_task_id
+        self._usage_user_id = usage_user_id
         self._config: Optional[LLMConfig] = None
         self._user_config = user_config or {}
 
@@ -358,7 +361,7 @@ class LLMService:
             return LLMConnectionError(message, cause=error)
         return error
 
-    async def _execute_chat_completion(self, adapter: Any, request: LLMRequest, config: LLMConfig) -> Any:
+    async def _execute_chat_completion(self, adapter: Any, request: LLMRequest, config: LLMConfig, *, agent_type: Optional[str] = None) -> Any:
         semaphore = self._get_provider_semaphore(config)
         retry_config = RetryConfig(
             max_attempts=LLM_RETRY_CONFIG.max_attempts,
@@ -375,7 +378,8 @@ class LLMService:
             async with semaphore:
                 await self._await_provider_gap(config)
                 try:
-                    return await adapter.complete(request)
+                    with usage_scope(task_id=self._usage_task_id, user_id=self._usage_user_id, agent_type=agent_type):
+                        return await adapter.complete(request)
                 except Exception as exc:  # noqa: BLE001
                     raise self._normalize_retryable_llm_error(exc) from exc
 
@@ -393,6 +397,7 @@ class LLMService:
         config: LLMConfig,
         *,
         retry_enabled: bool = True,
+        agent_type: Optional[str] = None,
     ):
         semaphore = self._get_provider_semaphore(config)
         retry_config = RetryConfig(
@@ -414,7 +419,10 @@ class LLMService:
             async with semaphore:
                 await self._await_provider_gap(config)
                 try:
-                    async for event in adapter.stream_complete(request):
+                    async for event in scoped_stream(
+                        adapter.stream_complete(request), task_id=self._usage_task_id,
+                        user_id=self._usage_user_id, agent_type=agent_type,
+                    ):
                         event_type = str((event or {}).get("type") or "").strip().lower()
                         if event_type in {"token", "reasoning_delta", "tool_call", "done"}:
                             emitted_any_output = True
@@ -628,7 +636,9 @@ class LLMService:
         agent_type: Optional[str] = None,
         tools: Optional[List[Dict[str, Any]]] = None,
         parallel_tool_calls: Optional[bool] = None,
+        track_usage: bool = True,
     ) -> Dict[str, Any]:
+        # track_usage is retained for compatibility; each adapter request is always metered.
         config = self.get_agent_config(agent_type)
         adapter = LLMFactory.create_adapter(config)
         request = LLMRequest(
@@ -640,18 +650,20 @@ class LLMService:
             parallel_tool_calls=parallel_tool_calls,
             stream=False,
         )
-        response = await self._execute_chat_completion(adapter, request, config)
+        response = await self._execute_chat_completion(adapter, request, config, agent_type=agent_type)
         usage = None
         if response.usage:
             usage = {
                 "prompt_tokens": response.usage.prompt_tokens,
                 "completion_tokens": response.usage.completion_tokens,
                 "total_tokens": response.usage.total_tokens,
+                "raw_usage": getattr(response.usage, "raw_usage", None),
             }
         return {
             "content": response.content,
             "model": response.model or config.model,
-            "usage": usage or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+            "usage_record_id": getattr(response, "usage_record_id", None),
+            "usage": usage if not track_usage else (usage or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}),
             "finish_reason": response.finish_reason,
             "tool_calls": getattr(response, "tool_calls", None) or [],
             "reasoning_content": getattr(response, "reasoning_content", None) or "",
@@ -700,6 +712,7 @@ class LLMService:
                 request,
                 config,
                 retry_enabled=retry_enabled,
+                agent_type=agent_type,
             ):
                 yield event
             return
@@ -711,7 +724,9 @@ class LLMService:
             agent_type=agent_type,
             tools=tools,
             parallel_tool_calls=parallel_tool_calls,
+            track_usage=False,
         )
+        usage_id = result.get("usage_record_id")
         content = result.get("content", "") or ""
         accumulated = ""
         chunk_size = 24
@@ -723,6 +738,7 @@ class LLMService:
             yield {"type": "tool_call", "tool_call": tool_call}
         yield {
             "type": "done",
+            "usage_record_id": usage_id,
             "content": content,
             "usage": result.get("usage") or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
             "tool_calls": result.get("tool_calls") or [],

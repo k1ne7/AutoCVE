@@ -7,6 +7,8 @@ import asyncio
 import logging
 from typing import Any, Dict, Optional, AsyncGenerator, Callable
 from dataclasses import dataclass
+from types import SimpleNamespace
+from app.services.llm.metering import metered_stream
 from datetime import datetime, timezone
 
 logger = logging.getLogger(__name__)
@@ -43,6 +45,7 @@ class TokenStreamer:
         base_url: Optional[str] = None,
         on_token: Optional[Callable[[TokenChunk], None]] = None,
     ):
+        self.config = SimpleNamespace(provider="litellm", model=model)
         self.model = model
         self.api_key = api_key
         self.base_url = base_url
@@ -56,6 +59,7 @@ class TokenStreamer:
         """取消流式输出"""
         self._cancelled = True
     
+    @metered_stream
     async def stream_completion(
         self,
         messages: list[Dict[str, str]],
@@ -73,6 +77,7 @@ class TokenStreamer:
         Yields:
             TokenChunk: Token 块
         """
+        self._last_usage = None
         try:
             import litellm
             
@@ -83,10 +88,15 @@ class TokenStreamer:
                 max_tokens=max_tokens,
                 api_key=self.api_key,
                 base_url=self.base_url,
-                stream=True,  # 启用流式输出
+                stream=True,
+                stream_options={"include_usage": True},
+                num_retries=0,
             )
             
             async for chunk in response:
+                usage = getattr(chunk, "usage", None)
+                if usage is not None:
+                    self._last_usage = usage.model_dump(mode="json") if hasattr(usage, "model_dump") else vars(usage)
                 if self._cancelled:
                     break
                 
@@ -121,7 +131,7 @@ class TokenStreamer:
                 
                 # 检查是否完成
                 if finish_reason:
-                    break
+                    continue
                     
         except asyncio.CancelledError:
             logger.info("Token streaming cancelled")
@@ -131,6 +141,7 @@ class TokenStreamer:
             logger.error(f"Token streaming error: {e}")
             raise
     
+    @metered_stream
     async def stream_with_tools(
         self,
         messages: list[Dict[str, str]],
@@ -150,6 +161,7 @@ class TokenStreamer:
         Yields:
             包含 token 或 tool_call 的字典
         """
+        self._last_usage = None
         try:
             import litellm
             
@@ -162,12 +174,18 @@ class TokenStreamer:
                 api_key=self.api_key,
                 base_url=self.base_url,
                 stream=True,
+                stream_options={"include_usage": True},
+                num_retries=0,
             )
             
             # 工具调用累积器
             tool_calls_accumulator: Dict[int, Dict] = {}
+            final_event = None
             
             async for chunk in response:
+                usage = getattr(chunk, "usage", None)
+                if usage is not None:
+                    self._last_usage = usage.model_dump(mode="json") if hasattr(usage, "model_dump") else vars(usage)
                 if self._cancelled:
                     break
                 
@@ -226,13 +244,12 @@ class TokenStreamer:
                         }
                 
                 if finish_reason:
-                    yield {
-                        "type": "finish",
-                        "reason": finish_reason,
-                        "accumulated": self._accumulated_content,
-                        "total_tokens": self._total_tokens,
+                    final_event = {
+                        "type": "finish", "reason": finish_reason,
+                        "accumulated": self._accumulated_content, "total_tokens": self._total_tokens,
                     }
-                    break
+            if final_event:
+                yield {**final_event, "usage": self._last_usage}
                     
         except asyncio.CancelledError:
             logger.info("Tool streaming cancelled")
@@ -258,4 +275,3 @@ class TokenStreamer:
         self._cancelled = False
         self._accumulated_content = ""
         self._total_tokens = 0
-

@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.endpoints.config import _build_test_user_config, _get_user_config_record, _merge_user_config
 from app.core.config import settings
-from app.db.session import AsyncSessionLocal
+from app.db.session import AsyncSessionLocal, async_session_factory
 from app.models.agent_task import AgentFinding, AgentTask, AgentTaskPhase, AgentTaskStatus, FindingStatus
 from app.models.audit_session import AuditCheckpoint, AuditSession, AuditSessionTurn
 from app.models.managed_vulnerability import ManagedVulnerability
@@ -29,6 +29,7 @@ from app.services.agent.task_executor import request_agent_task_cancellation
 from app.services.agent.task_queue import enqueue_agent_task, should_use_worker_queue
 from app.services.llm.service import LLMService
 from app.services.one_click_cve.discovery import GitHubCveDiscoveryService, GitHubRepositoryCandidate
+from app.services.one_click_cve.guidance import OneClickCveGuidance, saved_guidance
 
 
 POLL_INTERVAL_SECONDS = 5
@@ -174,10 +175,13 @@ async def run_one_click_cve_batch(batch_id: str) -> None:
 
             summary = batch.summary_json if isinstance(batch.summary_json, dict) else {}
             prefer_security_advisory = bool(summary.get("prefer_security_advisory", True))
+            guidance = saved_guidance(batch)
             candidates = await service.discover_candidates(
                 target_count=max(batch.requested_count * 3, 8),
                 excluded_full_names=set(),
                 prefer_security_advisory=prefer_security_advisory,
+                guidance=guidance,
+                extra_query_pieces=guidance.search_query_pieces(),
             )
             if not candidates:
                 await _finish_batch(db, batch, status=OneClickCveBatchStatus.EXHAUSTED, step="未找到符合条件的 GitHub 项目")
@@ -236,7 +240,7 @@ async def _preflight_one_click_cve_llm(db: AsyncSession, user_id: str) -> None:
     record = await _get_user_config_record(db, user_id)
     merged = _merge_user_config(record)
     test_user_config = _build_test_user_config(merged, ONE_CLICK_CVE_PREFLIGHT_AGENT)
-    llm_service = LLMService(user_config=test_user_config)
+    llm_service = LLMService(user_config=test_user_config, usage_task_id="", usage_user_id=str(user_id))
 
     await llm_service.chat_completion(
         messages=[
@@ -325,14 +329,21 @@ async def _audit_candidate(db: AsyncSession, batch: OneClickCveBatch, candidate:
     item_id = str(item.id)
 
     try:
-        project = await _get_or_create_project(db, user_id, candidate)
+        project = await _get_or_create_project(db, user_id, candidate, batch_id=batch_id)
         await _raise_if_batch_cancelled(db, batch_id)
         item.project_id = project.id
         item.status = OneClickCveProjectStatus.AUDITING
         batch.current_step = f"正在审计 {candidate.full_name}"
         await db.commit()
 
-        task = await _create_agent_task(db, project=project, user_id=user_id, candidate=candidate, batch_id=batch_id)
+        task = await _create_agent_task(
+            db,
+            project=project,
+            user_id=user_id,
+            candidate=candidate,
+            batch_id=batch_id,
+            guidance=saved_guidance(batch),
+        )
         item.agent_task_id = task.id
         await db.commit()
 
@@ -396,6 +407,7 @@ async def _get_or_create_project(
     db: AsyncSession,
     user_id: str,
     candidate: GitHubRepositoryCandidate,
+    batch_id: str | None = None,
 ) -> Project:
     existing_result = await db.execute(
         select(Project).where(
@@ -425,8 +437,29 @@ async def _get_or_create_project(
 
     from app.api.v1.endpoints.projects import _prepare_project_workspace
 
+    class ImportProgress:
+        async def emit_info(self, message):
+            if batch_id:
+                async with async_session_factory() as progress_db:
+                    current = await progress_db.get(OneClickCveBatch, batch_id)
+                    if current is None or current.status == OneClickCveBatchStatus.CANCELLED:
+                        raise OneClickCveBatchCancelled()
+                    current.current_step = f"导入 {candidate.full_name} · {message}"[:250]
+                    await progress_db.commit()
+
+        async def emit_warning(self, message):
+            await self.emit_info(message)
+
+    async def poll_import():
+        if batch_id:
+            async with async_session_factory() as progress_db:
+                await _raise_if_batch_cancelled(progress_db, batch_id)
+
     try:
-        await _prepare_project_workspace(project=project, db=db, user_id=user_id, refresh=True)
+        await _prepare_project_workspace(
+            project=project, db=db, user_id=user_id, refresh=True,
+            event_emitter=ImportProgress(), download_poll=poll_import,
+        )
     except Exception:
         await db.rollback()
         raise
@@ -442,12 +475,33 @@ async def _create_agent_task(
     user_id: str,
     candidate: GitHubRepositoryCandidate,
     batch_id: str,
+    guidance: OneClickCveGuidance | None = None,
 ) -> AgentTask:
+    guidance = guidance or OneClickCveGuidance()
+    prompt_block = guidance.agent_prompt_block()
+    target_vulnerabilities = list(guidance.keywords) if guidance.keywords else None
+
+    audit_scope = {
+        "one_click_cve": {
+            "batch_id": batch_id,
+            "github_full_name": candidate.full_name,
+            "version_label": candidate.version_label,
+            "version_source": candidate.version_source,
+            "has_security_advisory": candidate.has_security_advisory,
+            "advisory_count": candidate.advisory_count,
+            "has_private_vulnerability_reporting": candidate.has_private_vulnerability_reporting,
+            "user_guidance": guidance.to_json(),
+        }
+    }
+    # 用户提示词注入到 Finding 的初始 message（focus_vulnerabilities 槽位）
+    if prompt_block:
+        audit_scope["user_instructions"] = prompt_block
+
     task = AgentTask(
         id=str(uuid4()),
         project_id=project.id,
         name=f"一键CVE - {candidate.full_name}",
-        description="Automatically launched by one-click CVE discovery.",
+        description=prompt_block or "Automatically launched by one-click CVE discovery.",
         status=AgentTaskStatus.PENDING,
         current_phase=AgentTaskPhase.PLANNING,
         version_label=candidate.version_label,
@@ -462,17 +516,8 @@ async def _create_agent_task(
             "finding_runtime_stack": getattr(settings, "FINDING_RUNTIME_STACK_DEFAULT", "runtime"),
             "one_click_cve_batch_id": batch_id,
         },
-        audit_scope={
-            "one_click_cve": {
-                "batch_id": batch_id,
-                "github_full_name": candidate.full_name,
-                "version_label": candidate.version_label,
-                "version_source": candidate.version_source,
-                "has_security_advisory": candidate.has_security_advisory,
-                "advisory_count": candidate.advisory_count,
-                "has_private_vulnerability_reporting": candidate.has_private_vulnerability_reporting,
-            }
-        },
+        audit_scope=audit_scope,
+        target_vulnerabilities=target_vulnerabilities,
         created_by=user_id,
     )
     db.add(task)
@@ -574,6 +619,7 @@ async def _refresh_batch_summary(db: AsyncSession, batch: OneClickCveBatch) -> N
     projects = list(result.scalars().all())
     batch.found_count = sum(int(project.findings_count or 0) for project in projects)
     batch.summary_json = {
+        **(batch.summary_json if isinstance(batch.summary_json, dict) else {}),
         "requested_count": batch.requested_count,
         "found_count": batch.found_count,
         "projects_scanned": len([project for project in projects if project.status == OneClickCveProjectStatus.COMPLETED]),

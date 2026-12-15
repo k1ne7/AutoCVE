@@ -623,7 +623,12 @@ class BaseAgent(ABC):
                         await self.emit_event(
                             "llm_usage",
                             "LLM token usage recorded",
-                            metadata={"tokens_used": total_tokens, "usage": usage},
+                            metadata={
+                                "tokens_used": total_tokens,
+                                "usage": usage,
+                                "usage_record_id": chunk.get("usage_record_id"),
+                                "usage_estimated": bool(chunk.get("usage_estimated")),
+                            },
                         )
                     break
                 elif chunk.get("type") == "error":

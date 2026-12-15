@@ -335,7 +335,7 @@ async def _build_runtime_follow_up_context(
         valid_target_files = [file_path for file_path in target_files if os.path.exists(os.path.join(project_root, file_path))]
         target_files = valid_target_files or None
 
-    llm_service = LLMService(user_config=_build_agent_user_config(user_config, "finding"))
+    llm_service = LLMService(user_config=_build_agent_user_config(user_config, "finding"), usage_task_id=str(task.id), usage_user_id=str(task.created_by))
     tools = await _initialize_tools(
         project_root,
         llm_service,
@@ -408,7 +408,7 @@ async def _build_audit_chat_follow_up_context(
         valid_target_files = [file_path for file_path in target_files if os.path.exists(os.path.join(project_root, file_path))]
         target_files = valid_target_files or None
 
-    llm_service = LLMService(user_config=_build_agent_user_config(user_config, "audit_chat"))
+    llm_service = LLMService(user_config=_build_agent_user_config(user_config, "audit_chat"), usage_task_id=str(task.id), usage_user_id=str(task.created_by))
     tools = await _initialize_tools(
         project_root,
         llm_service,
@@ -659,7 +659,7 @@ async def _build_follow_up_llm_service(*, session: AuditSession, db: AsyncSessio
         raise HTTPException(status_code=409, detail="Audit session is missing task or project context")
 
     user_config = await _get_user_config(db, task.created_by)
-    llm_service = LLMService(user_config=_build_agent_user_config(user_config, "finding"))
+    llm_service = LLMService(user_config=_build_agent_user_config(user_config, "finding"), usage_task_id=str(task.id), usage_user_id=str(task.created_by))
     return llm_service, task
 
 

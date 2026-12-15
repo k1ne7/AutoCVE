@@ -1,4 +1,4 @@
-﻿import json
+import json
 import re
 import os
 import tempfile
@@ -1363,6 +1363,8 @@ class FindingAgent(AnalysisWorkflowAgent):
             or config.get("focus_vulnerabilities")
             or []
         )
+        # 用户在一键 CVE / 任务创建时填写的初始提示词
+        user_instructions = str(config.get("user_instructions") or "").strip()
 
         repository_structure = project_info.get("structure") if isinstance(project_info.get("structure"), dict) else {}
         languages = ordered_unique((project_profile.get("languages") or []) + (project_info.get("languages") or []))
@@ -1399,6 +1401,13 @@ class FindingAgent(AnalysisWorkflowAgent):
         if not recon_summary:
             recon_summary = "Recon 上下文不完整，本次审计将基于仓库结构和直接源码阅读继续推进。"
 
+        user_instructions_block = ""
+        if user_instructions:
+            user_instructions_block = (
+                "\n用户为本次任务提供的补充要求：\n"
+                f"{user_instructions}\n"
+            )
+
         message = f"""请直接审计代码仓库，寻找有源码证据支撑的 CVE 级漏洞。除代码、路径、函数名、工具名和漏洞英文缩写外，审计说明请使用简体中文。
 项目信息：
 - 名称：{project_info.get('name', 'unknown')}
@@ -1427,7 +1436,7 @@ Recon 摘要：{recon_summary}
 审计任务上下文：
 用户提供的审计提示：
 {json.dumps(focus_hints, ensure_ascii=False, indent=2)}
-
+{user_instructions_block}
 {task_context or '未提供额外任务上下文。'}
 
 审计优先级：
@@ -1885,5 +1894,3 @@ Recon 摘要：{recon_summary}
             }
         )
         return handoff
-
-

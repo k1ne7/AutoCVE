@@ -1,4 +1,4 @@
-﻿import { useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import {
@@ -15,6 +15,7 @@ import {
   ScanSearch,
   Settings,
   ShieldAlert,
+  Coins,
   UserCircle,
   X,
 } from 'lucide-react';
@@ -29,6 +30,7 @@ const routeIcons: Record<string, ReactNode> = {
   '/projects': <FolderGit2 className="h-[18px] w-[18px]" />,
   '/one-click-cve': <WandSparkles className="h-[18px] w-[18px]" />,
   '/audit-tasks': <ListTodo className="h-[18px] w-[18px]" />,
+  '/token-usage': <Coins className="h-[18px] w-[18px]" />,
   '/skills': <BookOpen className="h-[18px] w-[18px]" />,
   '/report-templates': <FileText className="h-[18px] w-[18px]" />,
   '/vulnerabilities': <ShieldAlert className="h-[18px] w-[18px]" />,
@@ -165,4 +167,3 @@ export default function Sidebar({ collapsed, setCollapsed }: SidebarProps) {
     </>
   );
 }
-

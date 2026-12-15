@@ -6,6 +6,7 @@ from typing import Any, Callable, Iterable
 
 import httpx
 
+from app.services.github_network import github_http_options
 from app.core.config import settings
 
 
@@ -89,7 +90,7 @@ class GitHubApiClient:
         return headers
 
     async def get_json(self, path: str, params: dict | None = None) -> Any:
-        async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+        async with httpx.AsyncClient(timeout=self.timeout_seconds, **github_http_options("https://api.github.com")) as client:
             response = await client.get(
                 f"https://api.github.com{path}",
                 params=params,
@@ -101,7 +102,7 @@ class GitHubApiClient:
             return response.json()
 
     async def exists(self, path: str) -> bool:
-        async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+        async with httpx.AsyncClient(timeout=self.timeout_seconds, **github_http_options("https://api.github.com")) as client:
             response = await client.get(f"https://api.github.com{path}", headers=self._headers())
             if response.status_code == 200:
                 return True
@@ -127,6 +128,8 @@ class GitHubCveDiscoveryService:
         target_count: int,
         excluded_full_names: Iterable[str] | None = None,
         prefer_security_advisory: bool = True,
+        guidance: Any = None,
+        extra_query_pieces: list[str] | None = None,
     ) -> list[GitHubRepositoryCandidate]:
         cutoff = _subtract_months(self.now_provider(), 6)
         excluded = {item.lower() for item in (excluded_full_names or [])}
@@ -134,10 +137,20 @@ class GitHubCveDiscoveryService:
         requested = max(1, int(target_count))
         search_limit = max(requested, min(MAX_RAW_SEARCH_RESULTS, max(20, requested * 4)))
 
+        # 用户自定义的条件（stars 下限、语言、关键词）会替换默认的 stars:>1000
+        constraint_pieces = list(extra_query_pieces or [])
+        user_min_stars = getattr(guidance, "min_stars", None)
+
         for term in WEB_APP_TERMS:
             if len(raw_items) >= search_limit:
                 break
-            query = _build_search_query(term=term, cutoff=cutoff, prefer_security_advisory=prefer_security_advisory)
+            query = _build_search_query(
+                term=term,
+                cutoff=cutoff,
+                prefer_security_advisory=prefer_security_advisory,
+                extra_pieces=constraint_pieces,
+                min_stars=user_min_stars,
+            )
             try:
                 payload = await self.client.get_json(
                     "/search/repositories",
@@ -162,7 +175,14 @@ class GitHubCveDiscoveryService:
 
         enriched: list[GitHubRepositoryCandidate] = []
         ranked_items = [
-            item for item in raw_items.values() if _is_basic_candidate_item(item, cutoff, prefer_security_advisory=prefer_security_advisory)
+            item
+            for item in raw_items.values()
+            if _is_basic_candidate_item(
+                item,
+                cutoff,
+                prefer_security_advisory=prefer_security_advisory,
+                min_stars=user_min_stars,
+            )
         ]
         ranked_items.sort(
             key=lambda item: _raw_candidate_sort_key(item, now=self.now_provider(), prefer_security_advisory=prefer_security_advisory),
@@ -316,11 +336,23 @@ class GitHubCveDiscoveryService:
         return None
 
 
-def _build_search_query(*, term: str, cutoff: datetime, prefer_security_advisory: bool = True) -> str:
-    pieces = ["stars:>1000", f"pushed:>={cutoff.date().isoformat()}", "archived:false", "fork:false"]
+def _build_search_query(
+    *,
+    term: str,
+    cutoff: datetime,
+    prefer_security_advisory: bool = True,
+    extra_pieces: list[str] | None = None,
+    min_stars: int | None = None,
+) -> str:
+    stars_floor = int(min_stars) if min_stars and int(min_stars) > 0 else 1000
+    pieces = [f"stars:>={stars_floor}", f"pushed:>={cutoff.date().isoformat()}", "archived:false", "fork:false"]
     max_size_kb = _max_repository_size_kb()
     if max_size_kb > 0:
         pieces.append(f"size:<={max_size_kb}")
+    for extra in extra_pieces or []:
+        cleaned = str(extra or "").strip()
+        if cleaned and cleaned not in pieces:
+            pieces.append(cleaned)
     if term:
         pieces.append(term)
     return " ".join(pieces)
@@ -336,7 +368,13 @@ def _is_transient_github_failure(exc: httpx.HTTPError) -> bool:
     return isinstance(exc, httpx.RequestError)
 
 
-def _is_basic_candidate_item(item: dict[str, Any], cutoff: datetime, *, prefer_security_advisory: bool = True) -> bool:
+def _is_basic_candidate_item(
+    item: dict[str, Any],
+    cutoff: datetime,
+    *,
+    prefer_security_advisory: bool = True,
+    min_stars: int | None = None,
+) -> bool:
     full_name = str(item.get("full_name") or "").strip()
     if not full_name or "/" not in full_name:
         return False
@@ -345,7 +383,8 @@ def _is_basic_candidate_item(item: dict[str, Any], cutoff: datetime, *, prefer_s
     stars = int(item.get("stargazers_count") or 0)
     repository_size_kb = _repository_size_kb(item)
     pushed_at = _parse_github_datetime(item.get("pushed_at"))
-    if stars <= 1000:
+    stars_floor = int(min_stars) if min_stars and int(min_stars) > 0 else 1000
+    if stars < stars_floor:
         return False
     if not _is_repository_size_allowed(repository_size_kb):
         return False

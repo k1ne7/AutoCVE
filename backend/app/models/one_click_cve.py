@@ -39,6 +39,11 @@ class OneClickCveBatch(Base):
     error_message = Column(Text, nullable=True)
     summary_json = Column(JSON, nullable=True)
 
+    # 用户填写的初始提示词，会注入到每个任务的首轮 Agent 提示中
+    user_prompt = Column(Text, nullable=True)
+    # 筛选条件：stars 下限、语言、关键词、CVSS 下限等
+    filters_json = Column(JSON, nullable=True)
+
     started_at = Column(DateTime(timezone=True), nullable=True)
     completed_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)

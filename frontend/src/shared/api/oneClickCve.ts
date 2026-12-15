@@ -32,6 +32,15 @@ export interface OneClickCveProject {
   resume_max_attempts?: number | null;
 }
 
+export interface OneClickCveGuidance {
+  prompt?: string;
+  min_stars?: number | null;
+  language?: string | null;
+  keywords?: string[] | null;
+  min_cvss?: number | null;
+  min_severity?: string | null;
+}
+
 export interface OneClickCveBatch {
   id: string;
   user_id: string;
@@ -42,16 +51,23 @@ export interface OneClickCveBatch {
   error_message?: string | null;
   summary_json?: Record<string, unknown> | null;
   prefer_security_advisory: boolean;
+  user_prompt?: string | null;
+  filters_json?: Record<string, unknown> | null;
   started_at?: string | null;
   completed_at?: string | null;
   created_at?: string | null;
   projects: OneClickCveProject[];
 }
 
-export async function createOneClickCveBatch(targetCount: number, preferSecurityAdvisory = true): Promise<OneClickCveBatch> {
+export async function createOneClickCveBatch(
+  targetCount: number,
+  preferSecurityAdvisory = true,
+  guidance?: OneClickCveGuidance | null
+): Promise<OneClickCveBatch> {
   const response = await apiClient.post("/one-click-cve/batches", {
     target_count: targetCount,
     prefer_security_advisory: preferSecurityAdvisory,
+    guidance: guidance ?? null,
   });
   return response.data;
 }

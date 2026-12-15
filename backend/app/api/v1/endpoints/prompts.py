@@ -308,7 +308,7 @@ async def test_prompt_template(
             user_config = {'llmConfig': llm_config}
         
         # 创建使用用户配置的LLM服务实例
-        llm_service = LLMService(user_config=user_config)
+        llm_service = LLMService(user_config=user_config, usage_task_id="", usage_user_id=str(current_user.id))
         
         # 使用自定义提示词进行分析
         result = await llm_service.analyze_code_with_custom_prompt(

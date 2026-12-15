@@ -15,6 +15,7 @@ from typing import Any, AsyncGenerator
 import httpx
 
 from ..base_adapter import BaseLLMAdapter
+from ..metering import metered_completion, metered_stream
 from ..types import (
     DEFAULT_BASE_URLS,
     LLMConfig,
@@ -52,6 +53,7 @@ class AnthropicAdapter(BaseLLMAdapter):
             api_response = getattr(error, "api_response", None)
             self.handle_error(error, "Anthropic API call failed", api_response=api_response)
 
+    @metered_completion
     async def _send_request(self, request: LLMRequest) -> LLMResponse:
         response = await self.client.post(
             self._messages_url(),
@@ -71,6 +73,7 @@ class AnthropicAdapter(BaseLLMAdapter):
             tool_calls=tool_calls or None,
         )
 
+    @metered_stream
     async def stream_complete(self, request: LLMRequest) -> AsyncGenerator[dict[str, Any], None]:
         await self.validate_config()
         payload = self._build_payload(request, stream=True)
@@ -78,6 +81,7 @@ class AnthropicAdapter(BaseLLMAdapter):
         accumulated_content = ""
         accumulated_reasoning = ""
         prompt_tokens = 0
+        raw_usage = {}
         completion_tokens = 0
         stop_reason = "stop"
         block_states: dict[int, dict[str, Any]] = {}
@@ -103,7 +107,8 @@ class AnthropicAdapter(BaseLLMAdapter):
                     event_type = str(event.get("type") or "")
                     if event_type == "message_start":
                         usage = ((event.get("message") or {}).get("usage") or {})
-                        prompt_tokens = int(usage.get("input_tokens") or prompt_tokens or 0)
+                        raw_usage.update(usage)
+                        prompt_tokens = sum(int(raw_usage.get(key) or 0) for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
                     elif event_type == "content_block_start":
                         index = int(event.get("index") or 0)
                         content_block = dict(event.get("content_block") or {})
@@ -149,6 +154,7 @@ class AnthropicAdapter(BaseLLMAdapter):
                         delta = dict(event.get("delta") or {})
                         stop_reason = str(delta.get("stop_reason") or stop_reason or "stop")
                         usage = dict(event.get("usage") or {})
+                        raw_usage.update(usage)
                         completion_tokens = int(usage.get("output_tokens") or completion_tokens or 0)
                     elif event_type == "message_stop":
                         done_emitted = True
@@ -159,6 +165,7 @@ class AnthropicAdapter(BaseLLMAdapter):
                             stop_reason=stop_reason,
                             prompt_tokens=prompt_tokens,
                             completion_tokens=completion_tokens,
+                            raw_usage=raw_usage,
                         )
         except LLMError as error:
             done_emitted = True
@@ -179,6 +186,7 @@ class AnthropicAdapter(BaseLLMAdapter):
                 stop_reason=stop_reason,
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
+                raw_usage=raw_usage,
             )
 
     def _messages_url(self) -> str:
@@ -378,9 +386,10 @@ class AnthropicAdapter(BaseLLMAdapter):
     def _usage_from_payload(usage: dict[str, Any]) -> LLMUsage | None:
         if not usage:
             return None
-        prompt_tokens = int(usage.get("input_tokens") or 0)
+        prompt_tokens = sum(int(usage.get(key) or 0) for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
         completion_tokens = int(usage.get("output_tokens") or 0)
         return LLMUsage(
+            raw_usage=dict(usage),
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             total_tokens=prompt_tokens + completion_tokens,
@@ -395,6 +404,7 @@ class AnthropicAdapter(BaseLLMAdapter):
         stop_reason: str,
         prompt_tokens: int,
         completion_tokens: int,
+        raw_usage: dict | None = None,
     ) -> dict[str, Any]:
         return {
             "type": "done",
@@ -402,10 +412,11 @@ class AnthropicAdapter(BaseLLMAdapter):
             "reasoning_content": reasoning_content,
             "finish_reason": stop_reason,
             "usage": {
+                **(raw_usage or {}),
                 "prompt_tokens": prompt_tokens,
                 "completion_tokens": completion_tokens,
                 "total_tokens": prompt_tokens + completion_tokens,
-            },
+            } if raw_usage else None,
             "tool_calls": list(tool_calls),
         }
 

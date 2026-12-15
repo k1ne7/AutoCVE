@@ -590,7 +590,7 @@ async def test_llm_connection(
     _apply_llm_connection_test_overrides(llm_config, payload)
 
     try:
-        llm_service = LLMService(user_config=test_user_config)
+        llm_service = LLMService(user_config=test_user_config, usage_task_id="", usage_user_id=str(current_user.id))
         result = await llm_service.chat_completion(
             messages=[
                 {"role": "system", "content": "你是模型连通性测试助手，请简短回复。"},
@@ -653,7 +653,7 @@ async def test_agent_model(
     )
 
     try:
-        llm_service = LLMService(user_config=test_user_config)
+        llm_service = LLMService(user_config=test_user_config, usage_task_id="", usage_user_id=str(current_user.id))
         conversation = _build_agent_test_messages(
             system_prompt=system_prompt,
             agent_type=payload.agent_type,
@@ -722,4 +722,3 @@ async def get_llm_providers() -> Any:
             }
         )
     return {"providers": providers, "agents": AGENT_TYPES}
-

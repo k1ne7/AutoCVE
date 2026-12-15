@@ -3,6 +3,7 @@
 """
 
 from ..base_adapter import BaseLLMAdapter
+from ..metering import metered_completion
 from ..types import LLMConfig, LLMRequest, LLMResponse, LLMError, LLMProvider, LLMUsage
 
 
@@ -25,6 +26,7 @@ class DoubaoAdapter(BaseLLMAdapter):
             api_response = getattr(error, 'api_response', None)
             self.handle_error(error, "豆包 API调用失败", api_response=api_response)
     
+    @metered_completion
     async def _send_request(self, request: LLMRequest) -> LLMResponse:
         """发送请求"""
         url = f"{self._base_url}/chat/completions"
@@ -71,6 +73,7 @@ class DoubaoAdapter(BaseLLMAdapter):
         usage = None
         if "usage" in data:
             usage = LLMUsage(
+                raw_usage=dict(data["usage"]),
                 prompt_tokens=data["usage"].get("prompt_tokens", 0),
                 completion_tokens=data["usage"].get("completion_tokens", 0),
                 total_tokens=data["usage"].get("total_tokens", 0)
@@ -89,9 +92,3 @@ class DoubaoAdapter(BaseLLMAdapter):
         if not self.config.model:
             raise LLMError("未指定豆包模型", provider=LLMProvider.DOUBAO)
         return True
-
-
-
-
-
-

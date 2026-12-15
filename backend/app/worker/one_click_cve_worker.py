@@ -43,7 +43,12 @@ async def run_worker() -> None:
         max_tries=WorkerSettings.max_tries,
         retry_jobs=WorkerSettings.retry_jobs,
     )
-    await worker.async_run()
+    from app.services.llm.usage_recorder import flush_usage
+
+    try:
+        await worker.async_run()
+    finally:
+        await flush_usage()
 
 
 async def run_one_click_cve_batch_job(ctx: dict[str, Any], batch_id: str) -> None:
@@ -56,7 +61,21 @@ async def resume_audit_session_job(ctx: dict[str, Any], session_id: str, resume_
     await run_audit_session_resume_job(session_id, resume_token)
 
 
+async def flush_token_usage_on_shutdown(ctx: dict[str, Any]) -> None:
+    from app.services.llm.usage_recorder import flush_usage
+
+    await flush_usage()
+
+
+async def replay_token_usage_on_startup(ctx: dict[str, Any]) -> None:
+    from app.services.llm.usage_recorder import replay_usage
+
+    await replay_usage()
+
+
 class WorkerSettings:
+    on_startup = replay_token_usage_on_startup
+    on_shutdown = flush_token_usage_on_shutdown
     functions = [
         func(run_one_click_cve_batch_job, name=ONE_CLICK_CVE_BATCH_JOB_NAME),
         func(resume_audit_session_job, name=AUDIT_SESSION_RESUME_JOB_NAME),

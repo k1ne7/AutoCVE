@@ -91,7 +91,14 @@ async def lifespan(app: FastAPI):
     logger.info("演示账户: demo@example.com / demo123")
     logger.info("=" * 50)
 
-    yield
+    from app.services.llm.usage_recorder import flush_usage, replay_usage
+
+    await replay_usage()
+
+    try:
+        yield
+    finally:
+        await flush_usage()
 
     logger.info("AutoCVE 后端服务已关闭")
 

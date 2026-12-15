@@ -26,6 +26,12 @@ _task_id: contextvars.ContextVar[str] = contextvars.ContextVar(
     default=''
 )
 
+# Global context variable for the user owning the current work
+_user_id: contextvars.ContextVar[str] = contextvars.ContextVar(
+    'user_id',
+    default=''
+)
+
 # Global context variable for current agent
 _current_agent: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
     'current_agent',
@@ -63,6 +69,16 @@ def get_task_id() -> str:
 def set_task_id(task_id: str) -> contextvars.Token:
     """Set the task ID and return a token for resetting"""
     return _task_id.set(task_id)
+
+
+def get_user_id() -> str:
+    """Get the current user ID"""
+    return _user_id.get()
+
+
+def set_user_id(user_id: str) -> contextvars.Token:
+    """Set the user ID and return a token for resetting"""
+    return _user_id.set(user_id or '')
 
 
 def get_current_agent() -> Optional[str]:

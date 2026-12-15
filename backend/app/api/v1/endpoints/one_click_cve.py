@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, List, Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -22,6 +22,7 @@ from app.models.one_click_cve import (
 from app.models.user import User
 from app.services.agent.task_executor import request_agent_task_cancellation
 from app.api.v1.endpoints.audit_sessions import AuditSessionResumeResponse, queue_runtime_session_resume
+from app.services.one_click_cve.guidance import parse_guidance, saved_guidance
 from app.services.one_click_cve.runner import run_one_click_cve_batch
 from app.services.one_click_cve.task_queue import (
     enqueue_one_click_cve_batch,
@@ -48,9 +49,53 @@ ACTIVE_ONE_CLICK_CVE_PROJECT_STATUSES = {
 }
 
 
+class OneClickCveGuidancePayload(BaseModel):
+    """用户在启动前一键 CVE 的导向配置。"""
+
+    prompt: Optional[str] = Field(
+        None,
+        max_length=4000,
+        description="本次挖掘方向与要求，作为任务的补充要求保存",
+    )
+    min_stars: Optional[int] = Field(None, ge=0, le=10_000_000, description="项目 star 下限")
+    language: Optional[str] = Field(None, max_length=40, description="项目主语言，如 python")
+    keywords: Optional[List[str]] = Field(None, max_length=8, description="希望覆盖的模块或关键词")
+    min_cvss: Optional[float] = Field(None, ge=0, le=10, description="只关注 CVSS 不低于该分数的漏洞")
+    min_severity: Optional[Literal["critical", "high", "medium", "low", "info"]] = Field(
+        None,
+        description="最低漏洞等级：critical/high/medium/low/info",
+    )
+
+    @field_validator("prompt", "language", "min_severity", mode="before")
+    @classmethod
+    def strip_text(cls, value):
+        return value.strip() or None if isinstance(value, str) else value
+
+    @field_validator("keywords", mode="before")
+    @classmethod
+    def validate_keywords(cls, value):
+        if value is None:
+            return None
+        if not isinstance(value, list):
+            raise ValueError("关键词必须为列表")
+        result = []
+        for item in value:
+            if not isinstance(item, str):
+                raise ValueError("关键词必须为文本")
+            item = item.strip()
+            if any(char in item for char in '"():'):
+                raise ValueError("关键词不能包含双引号、括号或冒号")
+            if item and item not in result:
+                result.append(item)
+        if len(result) > 8:
+            raise ValueError("最多填写 8 个不同关键词")
+        return result
+
+
 class OneClickCveBatchCreate(BaseModel):
     target_count: int = Field(..., ge=1, le=10)
     prefer_security_advisory: bool = True
+    guidance: Optional[OneClickCveGuidancePayload] = None
 
 
 class OneClickCveProjectResponse(BaseModel):
@@ -97,6 +142,8 @@ class OneClickCveBatchResponse(BaseModel):
     error_message: str | None = None
     summary_json: dict[str, Any] | None = None
     prefer_security_advisory: bool = True
+    user_prompt: str | None = None
+    filters_json: dict[str, Any] | None = None
     started_at: datetime | None = None
     completed_at: datetime | None = None
     created_at: datetime | None = None
@@ -185,6 +232,9 @@ async def _wait_for_manual_cancel_checkpoints(db: AsyncSession, task_ids: list[s
 def _batch_response(batch: OneClickCveBatch) -> OneClickCveBatchResponse:
     projects = list(batch.projects) if "projects" in getattr(batch, "__dict__", {}) else []
     summary = batch.summary_json if isinstance(batch.summary_json, dict) else {}
+    guidance = saved_guidance(batch)
+    filters = guidance.to_json()
+    filters.pop("prompt")
     return OneClickCveBatchResponse(
         id=batch.id,
         user_id=batch.user_id,
@@ -195,6 +245,8 @@ def _batch_response(batch: OneClickCveBatch) -> OneClickCveBatchResponse:
         error_message=batch.error_message,
         summary_json=batch.summary_json,
         prefer_security_advisory=bool(summary.get("prefer_security_advisory", True)),
+        user_prompt=guidance.prompt or None,
+        filters_json=filters if not guidance.is_empty() else None,
         started_at=batch.started_at,
         completed_at=batch.completed_at,
         created_at=batch.created_at,
@@ -210,13 +262,20 @@ async def create_one_click_cve_batch(
     current_user: User = Depends(deps.get_current_user),
 ) -> OneClickCveBatchResponse:
     use_worker_queue = should_use_one_click_cve_worker_queue()
+    guidance = parse_guidance(payload.guidance.model_dump() if payload.guidance else None)
+    filters = guidance.to_json()
+    filters.pop("prompt")
     batch = OneClickCveBatch(
         user_id=current_user.id,
         requested_count=payload.target_count,
         found_count=0,
         status=OneClickCveBatchStatus.PENDING,
         current_step=ONE_CLICK_CVE_QUEUED_STEP if use_worker_queue else ONE_CLICK_CVE_MODEL_PREFLIGHT_STEP,
-        summary_json={"prefer_security_advisory": payload.prefer_security_advisory},
+        user_prompt=guidance.prompt or None,
+        filters_json=filters if not guidance.is_empty() else None,
+        summary_json={
+            "prefer_security_advisory": payload.prefer_security_advisory,
+        },
     )
     db.add(batch)
     await db.commit()

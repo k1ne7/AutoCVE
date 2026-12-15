@@ -51,6 +51,7 @@ class LLMMessage:
     tool_calls: Optional[List[Dict[str, Any]]] = None
     tool_call_id: Optional[str] = None
     reasoning_content: Optional[str] = None
+    usage_record_id: Optional[str] = None
 
     @classmethod
     def from_dict(cls, item: Dict[str, Any]) -> "LLMMessage":
@@ -96,6 +97,7 @@ class LLMUsage:
     prompt_tokens: int
     completion_tokens: int
     total_tokens: int
+    raw_usage: Optional[Dict[str, Any]] = None
 
 
 @dataclass

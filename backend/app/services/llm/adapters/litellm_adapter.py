@@ -8,10 +8,12 @@ LiteLLM 统一适配器
 - 流式输出: 支持逐 token 返回
 """
 
+import asyncio
 import json
 import logging
 from typing import Dict, Any, Optional, List
 from ..base_adapter import BaseLLMAdapter
+from ..metering import metered_completion, metered_stream
 from ..types import (
     LLMConfig,
     LLMRequest,
@@ -200,6 +202,7 @@ class LiteLLMAdapter(BaseLLMAdapter):
         except Exception as error:
             self.handle_error(error, f"LiteLLM ({self.config.provider.value}) API调用失败")
 
+    @metered_completion
     async def _send_request(self, request: LLMRequest) -> LLMResponse:
         """发送请求到 LiteLLM"""
         import litellm
@@ -269,6 +272,7 @@ class LiteLLMAdapter(BaseLLMAdapter):
 
         # 设置超时
         kwargs["timeout"] = self.config.timeout
+        kwargs["num_retries"] = 0
 
         # 对于 OpenAI 提供商，添加额外参数
         if self.config.provider == LLMProvider.OPENAI:
@@ -320,6 +324,7 @@ class LiteLLMAdapter(BaseLLMAdapter):
                 prompt_tokens=response.usage.prompt_tokens or 0,
                 completion_tokens=response.usage.completion_tokens or 0,
                 total_tokens=response.usage.total_tokens or 0,
+                raw_usage=response.usage.model_dump(mode="json") if hasattr(response.usage, "model_dump") else dict(vars(response.usage)),
             )
             
             # 🔥 更新 Prompt Cache 统计
@@ -352,6 +357,7 @@ class LiteLLMAdapter(BaseLLMAdapter):
             reasoning_content=str(getattr(choice.message, "reasoning_content", None) or ""),
         )
 
+    @metered_stream
     async def stream_complete(self, request: LLMRequest):
         """
         Stream model output and surface provider-native tool call events.
@@ -365,8 +371,9 @@ class LiteLLMAdapter(BaseLLMAdapter):
         litellm.drop_params = True
 
         messages = [msg.to_dict() for msg in request.messages]
-        input_tokens_estimate = sum(
-            estimate_tokens(_token_text(msg["content"]), self.config.model) for msg in messages
+        input_tokens_estimate = estimate_tokens(
+            json.dumps({"messages": messages, "tools": request.tools or []}, ensure_ascii=False, default=str),
+            self.config.model,
         )
 
         kwargs = {
@@ -388,11 +395,12 @@ class LiteLLMAdapter(BaseLLMAdapter):
         if self._api_base:
             kwargs["api_base"] = self._api_base
         kwargs["timeout"] = self.config.timeout
+        kwargs["num_retries"] = 0
 
         accumulated_content = ""
         accumulated_reasoning_content = ""
         final_usage = None
-        chunk_count = 0
+        terminal_reason = None
         partial_tool_calls: Dict[int, Dict[str, Any]] = {}
         emitted_tool_calls: set[int] = set()
         collected_tool_calls: List[Dict[str, Any]] = []
@@ -497,20 +505,22 @@ class LiteLLMAdapter(BaseLLMAdapter):
                     ready.append(_normalize_stream_tool_call(index, state))
             return ready
 
+        def read_usage(chunk):
+            usage = getattr(chunk, "usage", None)
+            if not usage:
+                return None
+            raw = usage.model_dump(mode="json") if hasattr(usage, "model_dump") else dict(usage) if isinstance(usage, dict) else vars(usage)
+            return {
+                **raw,
+                **{key: _as_dictish(usage, key, 0) or 0
+                   for key in ("prompt_tokens", "completion_tokens", "total_tokens")},
+            }
+
         try:
             response = await litellm.acompletion(**kwargs)
-
-            async for chunk in response:
-                chunk_count += 1
-
-                if hasattr(chunk, "usage") and chunk.usage:
-                    final_usage = {
-                        "prompt_tokens": chunk.usage.prompt_tokens or 0,
-                        "completion_tokens": chunk.usage.completion_tokens or 0,
-                        "total_tokens": chunk.usage.total_tokens or 0,
-                    }
-                    logger.debug(f"Got usage from chunk: {final_usage}")
-
+            stream = aiter(response)
+            async for chunk in stream:
+                final_usage = read_usage(chunk) or final_usage
                 if not getattr(chunk, "choices", None):
                     continue
 
@@ -542,49 +552,45 @@ class LiteLLMAdapter(BaseLLMAdapter):
                     yield {"type": "tool_call", "tool_call": tool_call}
 
                 if finish_reason:
-                    for tool_call in _collect_ready_tool_calls(delta, force_flush=True):
-                        collected_tool_calls.append(tool_call)
-                        yield {"type": "tool_call", "tool_call": tool_call}
-                    if not final_usage:
-                        output_tokens_estimate = estimate_tokens(accumulated_content, self.config.model)
-                        final_usage = {
-                            "prompt_tokens": input_tokens_estimate,
-                            "completion_tokens": output_tokens_estimate,
-                            "total_tokens": input_tokens_estimate + output_tokens_estimate,
-                        }
-                    if not accumulated_content and not partial_tool_calls:
-                        logger.warning(
-                            f"Stream completed with no content after {chunk_count} chunks, finish_reason={finish_reason}"
-                        )
-                    yield {
-                        "type": "done",
-                        "content": accumulated_content,
-                        "reasoning_content": accumulated_reasoning_content,
-                        "usage": final_usage,
-                        "finish_reason": finish_reason,
-                        "tool_calls": list(collected_tool_calls),
-                    }
+                    terminal_reason = finish_reason
+                    # A provider may send final usage after finish_reason. A broken
+                    # trailer must not turn a completed response into a failed call.
+                    try:
+                        async with asyncio.timeout(self.config.timeout):
+                            async for trailer in stream:
+                                usage = read_usage(trailer)
+                                if usage is not None:
+                                    final_usage = usage
+                                    break
+                    except Exception:
+                        logger.debug("Stream usage trailer unavailable", exc_info=True)
                     break
-            else:
-                if accumulated_content or partial_tool_calls:
-                    for tool_call in _collect_ready_tool_calls({}, force_flush=True):
-                        collected_tool_calls.append(tool_call)
-                        yield {"type": "tool_call", "tool_call": tool_call}
-                    if not final_usage:
-                        output_tokens_estimate = estimate_tokens(accumulated_content, self.config.model)
-                        final_usage = {
-                            "prompt_tokens": input_tokens_estimate,
-                            "completion_tokens": output_tokens_estimate,
-                            "total_tokens": input_tokens_estimate + output_tokens_estimate,
-                        }
-                    yield {
-                        "type": "done",
-                        "content": accumulated_content,
-                        "reasoning_content": accumulated_reasoning_content,
-                        "usage": final_usage,
-                        "finish_reason": "complete",
-                        "tool_calls": list(collected_tool_calls),
+
+            if terminal_reason or accumulated_content or partial_tool_calls or final_usage:
+                for tool_call in _collect_ready_tool_calls({}, force_flush=True):
+                    collected_tool_calls.append(tool_call)
+                    yield {"type": "tool_call", "tool_call": tool_call}
+                estimated = final_usage is None
+                if estimated:
+                    output_tokens = estimate_tokens(
+                        json.dumps({"content": accumulated_content, "reasoning": accumulated_reasoning_content,
+                                    "tool_calls": collected_tool_calls}, ensure_ascii=False, default=str),
+                        self.config.model,
+                    )
+                    final_usage = {
+                        "prompt_tokens": input_tokens_estimate,
+                        "completion_tokens": output_tokens,
+                        "total_tokens": input_tokens_estimate + output_tokens,
                     }
+                yield {
+                    "type": "done",
+                    "content": accumulated_content,
+                    "reasoning_content": accumulated_reasoning_content,
+                    "usage": final_usage,
+                    "usage_estimated": estimated,
+                    "finish_reason": terminal_reason or "complete",
+                    "tool_calls": list(collected_tool_calls),
+                }
 
         except litellm.exceptions.RateLimitError as e:
             logger.error(f"Stream rate limit error: {e}")
@@ -606,6 +612,7 @@ class LiteLLMAdapter(BaseLLMAdapter):
                 "error": error_msg,
                 "user_message": user_message,
                 "accumulated": accumulated_content,
+                "usage_estimated": True,
                 "usage": {
                     "prompt_tokens": input_tokens_estimate,
                     "completion_tokens": output_tokens_estimate,
@@ -665,6 +672,7 @@ class LiteLLMAdapter(BaseLLMAdapter):
                 "error_class": e.__class__.__name__,
                 "user_message": user_message,
                 "accumulated": accumulated_content,
+                "usage_estimated": True,
                 "usage": {
                     "prompt_tokens": input_tokens_estimate,
                     "completion_tokens": output_tokens_estimate,

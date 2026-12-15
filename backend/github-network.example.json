@@ -1,0 +1,4 @@
+{
+  "enabled": false,
+  "proxy": "socks5h://host.docker.internal:7897"
+}
