@@ -7,6 +7,7 @@ from typing import Any
 
 from arq.connections import RedisSettings
 from arq.worker import func
+from app.worker.renewable_worker import job_timeout
 
 from app.core.config import settings
 from app.services.one_click_cve.runner import run_one_click_cve_batch
@@ -31,7 +32,7 @@ def decode_batch_payload(payload: Any) -> str:
 
 
 async def run_worker() -> None:
-    from arq.worker import Worker
+    from app.worker.renewable_worker import RenewableWorker as Worker
 
     logging.basicConfig(level=logging.INFO)
     worker = Worker(
@@ -42,12 +43,15 @@ async def run_worker() -> None:
         job_timeout=WorkerSettings.job_timeout,
         max_tries=WorkerSettings.max_tries,
         retry_jobs=WorkerSettings.retry_jobs,
+        on_startup=WorkerSettings.on_startup,
+        on_shutdown=WorkerSettings.on_shutdown,
     )
     from app.services.llm.usage_recorder import flush_usage
 
     try:
         await worker.async_run()
     finally:
+        await worker.close()
         await flush_usage()
 
 
@@ -78,12 +82,12 @@ class WorkerSettings:
     on_shutdown = flush_token_usage_on_shutdown
     functions = [
         func(run_one_click_cve_batch_job, name=ONE_CLICK_CVE_BATCH_JOB_NAME),
-        func(resume_audit_session_job, name=AUDIT_SESSION_RESUME_JOB_NAME),
+        func(resume_audit_session_job, name=AUDIT_SESSION_RESUME_JOB_NAME, timeout=job_timeout(0)),
     ]
     redis_settings = RedisSettings.from_dsn(settings.REDIS_URL)
     queue_name = settings.ONE_CLICK_CVE_QUEUE_NAME
     max_jobs = settings.ONE_CLICK_CVE_WORKER_CONCURRENCY
-    job_timeout = settings.ONE_CLICK_CVE_WORKER_JOB_TIMEOUT_SECONDS
+    job_timeout = job_timeout(settings.ONE_CLICK_CVE_WORKER_JOB_TIMEOUT_SECONDS)
     max_tries = settings.ONE_CLICK_CVE_WORKER_MAX_TRIES
     retry_jobs = True
 

@@ -25,7 +25,8 @@ def test_one_click_cve_worker_settings_use_arq_queue():
 
     assert WorkerSettings.queue_name == settings.ONE_CLICK_CVE_QUEUE_NAME
     assert WorkerSettings.max_jobs == settings.ONE_CLICK_CVE_WORKER_CONCURRENCY
-    assert WorkerSettings.job_timeout == settings.ONE_CLICK_CVE_WORKER_JOB_TIMEOUT_SECONDS
+    from app.worker.renewable_worker import job_timeout
+    assert WorkerSettings.job_timeout == job_timeout(settings.ONE_CLICK_CVE_WORKER_JOB_TIMEOUT_SECONDS)
     assert WorkerSettings.max_tries == settings.ONE_CLICK_CVE_WORKER_MAX_TRIES
     assert WorkerSettings.functions[0].name == ONE_CLICK_CVE_BATCH_JOB_NAME
     assert WorkerSettings.functions[1].name == AUDIT_SESSION_RESUME_JOB_NAME

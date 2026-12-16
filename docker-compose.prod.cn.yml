@@ -140,7 +140,7 @@ services:
       - https_proxy=
       - NO_PROXY=*
       - no_proxy=*
-    command: [".venv/bin/arq", "app.worker.agent_worker.WorkerSettings"]
+    command: ["/app/.venv/bin/python", "-m", "app.worker.agent_worker"]
     depends_on:
       db:
         condition: service_healthy
@@ -171,8 +171,8 @@ services:
       - ONE_CLICK_CVE_EXECUTION_MODE=worker
       - ONE_CLICK_CVE_MAX_REPOSITORY_SIZE_KB=${ONE_CLICK_CVE_MAX_REPOSITORY_SIZE_KB:-512000}
       - ONE_CLICK_CVE_WORKER_CONCURRENCY=${ONE_CLICK_CVE_WORKER_CONCURRENCY:-1}
-      - ONE_CLICK_CVE_WORKER_JOB_TIMEOUT_SECONDS=${ONE_CLICK_CVE_WORKER_JOB_TIMEOUT_SECONDS:-10800}
-      - ONE_CLICK_CVE_AGENT_TIMEOUT_SECONDS=${ONE_CLICK_CVE_AGENT_TIMEOUT_SECONDS:-3000}
+      - ONE_CLICK_CVE_WORKER_JOB_TIMEOUT_SECONDS=${ONE_CLICK_CVE_WORKER_JOB_TIMEOUT_SECONDS:-0}
+      - ONE_CLICK_CVE_AGENT_TIMEOUT_SECONDS=${ONE_CLICK_CVE_AGENT_TIMEOUT_SECONDS:-0}
       - AUDIT_SESSION_RESUME_TIMEOUT_SECONDS=${AUDIT_SESSION_RESUME_TIMEOUT_SECONDS:-3000}
       - ONE_CLICK_CVE_WORKER_MAX_TRIES=${ONE_CLICK_CVE_WORKER_MAX_TRIES:-1}
       - SANDBOX_ENABLED=true
@@ -197,7 +197,7 @@ services:
       - https_proxy=
       - NO_PROXY=*
       - no_proxy=*
-    command: [".venv/bin/arq", "app.worker.one_click_cve_worker.WorkerSettings"]
+    command: ["/app/.venv/bin/python", "-m", "app.worker.one_click_cve_worker"]
     depends_on:
       db:
         condition: service_healthy

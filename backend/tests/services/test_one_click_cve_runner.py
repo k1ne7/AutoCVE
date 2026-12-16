@@ -558,7 +558,7 @@ async def test_create_agent_task_uses_fifty_minute_timeout():
 
     await engine.dispose()
 
-    assert task.timeout_seconds == 3000
+    assert task.timeout_seconds == 0
 
 
 @pytest.mark.asyncio
@@ -615,3 +615,37 @@ async def test_wait_for_task_completion_marks_one_click_timeout_separately(monke
     assert "Agent审计任务超时" in task.error_message
     assert not task.error_message.endswith("；")
     assert "FinalizeFinding" not in task.error_message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_unlimited_task_survives_50_minutes_but_remains_cancellable(monkeypatch, cancel):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    task = SimpleNamespace(timeout_seconds=0, status=AgentTaskStatus.RUNNING)
+    db = SimpleNamespace(commit=AsyncMock(), get=AsyncMock(return_value=task))
+    polls = 0
+
+    async def poll(_):
+        nonlocal polls
+        polls += 1
+        if polls >= 3:
+            task.status = AgentTaskStatus.COMPLETED
+
+    async def batch_check(*args):
+        if cancel and polls >= 2:
+            raise one_click_runner.OneClickCveBatchCancelled()
+
+    monkeypatch.setattr(one_click_runner.asyncio, "sleep", poll)
+    monkeypatch.setattr(one_click_runner, "_raise_if_batch_cancelled", batch_check)
+    cancel_task = AsyncMock()
+    monkeypatch.setattr(one_click_runner, "_cancel_agent_task_for_batch_cancellation", cancel_task)
+    clock = iter([0, 360000, 360001, 360002])
+    monkeypatch.setattr(one_click_runner, "_monotonic_seconds", lambda: next(clock))
+    if cancel:
+        with pytest.raises(one_click_runner.OneClickCveBatchCancelled):
+            await one_click_runner._wait_for_task_completion(db, "task", batch_id="batch")
+        cancel_task.assert_awaited_once()
+    else:
+        await one_click_runner._wait_for_task_completion(db, "task", batch_id="batch")
+        assert task.status == AgentTaskStatus.COMPLETED

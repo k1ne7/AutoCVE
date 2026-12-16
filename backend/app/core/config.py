@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import List, Optional, Union
 
-from pydantic import AnyHttpUrl, validator
+from pydantic import Field, AnyHttpUrl, validator
 from pydantic_settings import BaseSettings
 
 
@@ -135,10 +135,12 @@ class Settings(BaseSettings):
     ONE_CLICK_CVE_EXECUTION_MODE: str = "inline"
     ONE_CLICK_CVE_QUEUE_NAME: str = "autocve:arq:one_click_cve_batches"
     ONE_CLICK_CVE_WORKER_CONCURRENCY: int = 1
-    ONE_CLICK_CVE_WORKER_JOB_TIMEOUT_SECONDS: int = 10800
+    # 0 disables the batch deadline; Redis execution leases are renewed.
+    ONE_CLICK_CVE_WORKER_JOB_TIMEOUT_SECONDS: int = Field(default=0, ge=0)
     ONE_CLICK_CVE_WORKER_MAX_TRIES: int = 1
     ONE_CLICK_CVE_MAX_REPOSITORY_SIZE_KB: int = 512000
-    ONE_CLICK_CVE_AGENT_TIMEOUT_SECONDS: int = 3000
+    # 0 disables the per-project audit deadline, including manual continuation.
+    ONE_CLICK_CVE_AGENT_TIMEOUT_SECONDS: int = Field(default=0, ge=0)
     AUDIT_SESSION_RESUME_TIMEOUT_SECONDS: int = 3000
     REDIS_URL: str = "redis://localhost:6379/0"
     FINDING_RUNTIME_STACK_DEFAULT: str = "runtime"

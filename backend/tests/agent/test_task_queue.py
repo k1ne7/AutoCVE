@@ -45,3 +45,13 @@ def test_should_use_worker_queue_only_for_worker_mode(monkeypatch):
 
     monkeypatch.setattr(settings, "AGENT_TASK_EXECUTION_MODE", "inline")
     assert should_use_worker_queue() is False
+
+
+@pytest.mark.asyncio
+async def test_unlimited_task_uses_distinct_function_and_same_deduplication_id():
+    from app.services.agent.task_queue import UNLIMITED_AGENT_TASK_JOB_NAME
+    pool = _FakeArqPool()
+    queue = AgentTaskQueue(arq_pool=pool, queue_name="agent:q")
+    await queue.enqueue("task-1", unlimited=True)
+    assert pool.jobs[0][0] == UNLIMITED_AGENT_TASK_JOB_NAME
+    assert pool.jobs[0][2]["_job_id"] == "agent-task:task-1"

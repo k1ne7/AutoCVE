@@ -348,7 +348,7 @@ async def _audit_candidate(db: AsyncSession, batch: OneClickCveBatch, candidate:
         await db.commit()
 
         if should_use_worker_queue():
-            await enqueue_agent_task(task.id)
+            await enqueue_agent_task(task.id, unlimited=task.timeout_seconds == 0)
             await _wait_for_task_completion(db, task.id, batch_id=batch_id)
         else:
             from app.services.agent.task_executor import execute_agent_task
@@ -511,7 +511,7 @@ async def _create_agent_task(
         verification_level="sandbox",
         exclude_patterns=["node_modules", "__pycache__", ".git", "*.min.js", "dist", "build", "vendor"],
         max_iterations=settings.AGENT_MAX_ITERATIONS,
-        timeout_seconds=getattr(settings, "ONE_CLICK_CVE_AGENT_TIMEOUT_SECONDS", 3000),
+        timeout_seconds=getattr(settings, "ONE_CLICK_CVE_AGENT_TIMEOUT_SECONDS", 0),
         agent_config={
             "finding_runtime_stack": getattr(settings, "FINDING_RUNTIME_STACK_DEFAULT", "runtime"),
             "one_click_cve_batch_id": batch_id,
@@ -555,9 +555,9 @@ async def _wait_for_task_completion(
             timeout_seconds = int(
                 task.timeout_seconds
                 if task.timeout_seconds is not None
-                else getattr(settings, "ONE_CLICK_CVE_AGENT_TIMEOUT_SECONDS", 3000)
+                else getattr(settings, "ONE_CLICK_CVE_AGENT_TIMEOUT_SECONDS", 0)
             )
-        if _monotonic_seconds() - started_at >= timeout_seconds:
+        if timeout_seconds > 0 and _monotonic_seconds() - started_at >= timeout_seconds:
             timeout_message = _one_click_agent_timeout_message(timeout_seconds)
             with contextlib.suppress(Exception):
                 request_agent_task_cancellation(task_id)

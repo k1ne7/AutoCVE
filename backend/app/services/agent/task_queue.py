@@ -6,6 +6,7 @@ from typing import Any, Optional
 from app.core.config import settings
 
 AGENT_TASK_JOB_NAME = "execute_agent_task"
+UNLIMITED_AGENT_TASK_JOB_NAME = "execute_unlimited_agent_task"
 
 
 def should_use_worker_queue() -> bool:
@@ -36,10 +37,10 @@ class AgentTaskQueue:
             )
         return self.arq_pool
 
-    async def enqueue(self, task_id: str) -> None:
+    async def enqueue(self, task_id: str, *, unlimited: bool = False) -> None:
         pool = await self._pool()
         await pool.enqueue_job(
-            AGENT_TASK_JOB_NAME,
+            UNLIMITED_AGENT_TASK_JOB_NAME if unlimited else AGENT_TASK_JOB_NAME,
             str(task_id),
             _job_id=f"agent-task:{task_id}",
             _queue_name=self.queue_name,
@@ -55,9 +56,9 @@ class AgentTaskQueue:
                 await result
 
 
-async def enqueue_agent_task(task_id: str) -> None:
+async def enqueue_agent_task(task_id: str, *, unlimited: bool = False) -> None:
     queue = AgentTaskQueue()
     try:
-        await queue.enqueue(task_id)
+        await queue.enqueue(task_id, unlimited=unlimited)
     finally:
         await queue.close()

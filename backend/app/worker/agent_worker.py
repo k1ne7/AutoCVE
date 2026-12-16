@@ -7,10 +7,11 @@ from typing import Any
 
 from arq.connections import RedisSettings
 from arq.worker import func
+from app.worker.renewable_worker import job_timeout
 
 from app.core.config import settings
 from app.services.agent.task_executor import execute_agent_task
-from app.services.agent.task_queue import AGENT_TASK_JOB_NAME
+from app.services.agent.task_queue import AGENT_TASK_JOB_NAME, UNLIMITED_AGENT_TASK_JOB_NAME
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +30,7 @@ def decode_task_payload(payload: Any) -> str:
 
 
 async def run_worker() -> None:
-    from arq.worker import Worker
+    from app.worker.renewable_worker import RenewableWorker as Worker
 
     logging.basicConfig(level=logging.INFO)
     worker = Worker(
@@ -40,12 +41,15 @@ async def run_worker() -> None:
         job_timeout=WorkerSettings.job_timeout,
         max_tries=WorkerSettings.max_tries,
         retry_jobs=WorkerSettings.retry_jobs,
+        on_startup=WorkerSettings.on_startup,
+        on_shutdown=WorkerSettings.on_shutdown,
     )
     from app.services.llm.usage_recorder import flush_usage
 
     try:
         await worker.async_run()
     finally:
+        await worker.close()
         await flush_usage()
 
 
@@ -69,7 +73,10 @@ async def replay_token_usage_on_startup(ctx: dict[str, Any]) -> None:
 class WorkerSettings:
     on_startup = replay_token_usage_on_startup
     on_shutdown = flush_token_usage_on_shutdown
-    functions = [func(execute_agent_task_job, name=AGENT_TASK_JOB_NAME)]
+    functions = [
+        func(execute_agent_task_job, name=AGENT_TASK_JOB_NAME),
+        func(execute_agent_task_job, name=UNLIMITED_AGENT_TASK_JOB_NAME, timeout=job_timeout(0)),
+    ]
     redis_settings = RedisSettings.from_dsn(settings.REDIS_URL)
     queue_name = settings.AGENT_TASK_QUEUE_NAME
     max_jobs = settings.AGENT_WORKER_CONCURRENCY

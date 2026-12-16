@@ -273,3 +273,14 @@ async def test_resume_job_can_be_cancelled_again_and_remains_resumable(monkeypat
     assert session.runtime_state_json["metadata"]["resume_job"]["status"] == "manual_cancelled"
     assert session.runtime_state_json["metadata"]["resume_job"]["can_resume"] is True
     assert any(checkpoint.state_payload.get("checkpoint_kind") == "manual_cancelled" for checkpoint in checkpoints)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("one_click", [False, True])
+async def test_resume_only_disables_deadline_for_one_click_tasks(monkeypatch, one_click):
+    from unittest.mock import AsyncMock
+    task = SimpleNamespace(agent_config={"one_click_cve_batch_id": "batch"} if one_click else {})
+    db = SimpleNamespace(get=AsyncMock(return_value=task))
+    monkeypatch.setattr(resume_job.settings, "ONE_CLICK_CVE_AGENT_TIMEOUT_SECONDS", 0)
+    monkeypatch.setattr(resume_job.settings, "AUDIT_SESSION_RESUME_TIMEOUT_SECONDS", 3000)
+    assert await resume_job._resume_timeout_seconds(db, SimpleNamespace(task_id="task")) == (0 if one_click else 3000)

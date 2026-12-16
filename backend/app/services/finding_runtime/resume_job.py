@@ -52,6 +52,13 @@ def _set_resume_metadata(session: AuditSession, **updates: Any) -> None:
     session.runtime_state_json = runtime_state
 
 
+async def _resume_timeout_seconds(db, session: AuditSession) -> int:
+    task = await db.get(AgentTask, session.task_id) if session.task_id else None
+    if task is not None and (task.agent_config or {}).get("one_click_cve_batch_id"):
+        return settings.ONE_CLICK_CVE_AGENT_TIMEOUT_SECONDS
+    return settings.AUDIT_SESSION_RESUME_TIMEOUT_SECONDS
+
+
 async def _refresh_task_and_batch(db, *, session: AuditSession, final_payload: dict[str, Any] | None) -> None:
     if not session.task_id:
         return
@@ -372,6 +379,7 @@ async def run_audit_session_resume_job(session_id: str, resume_token: str) -> No
         continuation_task: asyncio.Task | None = None
         cancel_watch_task: asyncio.Task | None = None
         cancelled_by_user = asyncio.Event()
+        timeout_seconds = await _resume_timeout_seconds(db, session)
         try:
             from app.api.v1.endpoints.audit_sessions import continue_runtime_session
 
@@ -387,7 +395,7 @@ async def run_audit_session_resume_job(session_id: str, resume_token: str) -> No
                     cancelled_by_user=cancelled_by_user,
                 )
             )
-            async with asyncio.timeout(settings.AUDIT_SESSION_RESUME_TIMEOUT_SECONDS):
+            async with asyncio.timeout(timeout_seconds if timeout_seconds > 0 else None):
                 continuation = await continuation_task
         except asyncio.CancelledError:
             if cancelled_by_user.is_set():
@@ -399,7 +407,7 @@ async def run_audit_session_resume_job(session_id: str, resume_token: str) -> No
                 session_id,
                 resume_token,
                 error_kind="agent_timeout",
-                message=f"Agent 总时间超时：本次继续审计超过 {settings.AUDIT_SESSION_RESUME_TIMEOUT_SECONDS // 60} 分钟。",
+                message=f"Agent 总时间超时：本次继续审计超过 {timeout_seconds // 60} 分钟。",
             )
             return
         except Exception as exc:
