@@ -2,6 +2,8 @@ export const resources = {
   zh: {
     translation: {
       routes: {
+        collaboration: "协作审计工作台",
+        knowledgeCases: "漏洞案例库",
         home: "首页",
         agentAuditDetail: "Agent审计详情",
         auditSession: "审计会话",
@@ -95,6 +97,8 @@ export const resources = {
   en: {
     translation: {
       routes: {
+        collaboration: "Collaborative audit",
+        knowledgeCases: "Vulnerability cases",
         home: "Home",
         agentAuditDetail: "Agent Audit Detail",
         auditSession: "Audit Session",

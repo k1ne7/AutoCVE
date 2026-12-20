@@ -11,7 +11,7 @@ import re
 import zipfile
 import shutil
 import hashlib
-from typing import Any, Callable, List, Optional, Dict, Set
+from typing import Any, Callable, List, Optional, Dict, Set, Literal
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -163,6 +163,9 @@ class AgentTaskCreate(BaseModel):
     max_iterations: int = Field(50, ge=1, le=200, description="Maximum agent iterations")
     timeout_seconds: int = Field(1800, ge=60, le=7200, description="Task timeout in seconds")
     finding_runtime_stack: Optional[str] = Field(None, description="Finding runtime stack: legacy or runtime")
+    execution_mode: Literal["sequential", "collaborative"] = "sequential"
+    collaboration_concurrency: int = Field(3, ge=2, le=4)
+
 
 
 class AgentTaskResponse(BaseModel):
@@ -342,9 +345,9 @@ ONE_CLICK_CVE_DEFAULT_DISABLED_AGENTS = {"scan", "triage", "verification"}
 ONE_CLICK_CVE_DEFAULT_ENABLED_AGENTS = {"finding"}
 
 
-async def _schedule_agent_task(background_tasks: BackgroundTasks, task_id: str) -> None:
+async def _schedule_agent_task(background_tasks: BackgroundTasks, task_id: str, *, attempt: str | None = None, unlimited: bool = False) -> None:
     if should_use_worker_queue():
-        await enqueue_agent_task(task_id)
+        await enqueue_agent_task(task_id, **({"attempt":attempt, "unlimited":unlimited} if attempt else {}))
         return
     background_tasks.add_task(_execute_agent_task, task_id)
 
@@ -1418,6 +1421,8 @@ async def _execute_agent_task_impl(task_id: str):
                     "finding_runtime_max_iterations": resolve_runtime_turn_limit("finding"),
                     "user_id": task.created_by,
                     "finding_runtime_stack": finding_runtime_stack,
+                    "execution_mode": runtime_agent_config.get("execution_mode", "sequential"),
+                    "collaboration_concurrency": runtime_agent_config.get("collaboration_concurrency", 3),
                     "workflow": workflow_config,
                     # 用户在一键 CVE 启动时填写的初始提示词
                     "user_instructions": user_instructions,
@@ -1457,7 +1462,7 @@ async def _execute_agent_task_impl(task_id: str):
                 saved_count = await _save_findings(db, task_id, findings, project_root=project_root)
                 task.status = AgentTaskStatus.CANCELLED if is_task_cancelled(task_id) else AgentTaskStatus.COMPLETED
                 task.current_phase = AgentTaskPhase.REPORTING
-                task.security_score = _calculate_security_score(findings)
+                task.security_score = None if not findings and (result.data or {}).get("collaboration_run_id") else _calculate_security_score(findings)
                 task.total_iterations = getattr(orchestrator, "iteration_count", task.total_iterations or 0)
                 task.tool_calls_count = getattr(orchestrator, "tool_call_count", task.tool_calls_count or 0)
                 task.tokens_used = _resolve_completed_task_tokens_used(
@@ -1472,7 +1477,7 @@ async def _execute_agent_task_impl(task_id: str):
                     task.tool_calls_count = max(int(task.tool_calls_count or 0), int(runtime_stats["tool_calls_count"]))
                 if runtime_stats.get("tokens_used"):
                     task.tokens_used = max(int(task.tokens_used or 0), int(runtime_stats["tokens_used"]))
-                task.analyzed_files = task.total_files
+                task.analyzed_files = int((result.data or {}).get('analyzed_files', task.analyzed_files or 0)) if (result.data or {}).get('collaboration_run_id') else task.total_files
                 task.duration_ms = duration_ms
                 saved_findings = await _load_task_findings(db, task_id)
                 _apply_task_finding_metrics(task, saved_findings)
@@ -1522,6 +1527,12 @@ async def _execute_agent_task_impl(task_id: str):
                 await event_emitter.emit_info("Final vulnerability report generated")
                 await event_emitter.emit_phase_complete("reporting", f"Audit completed with {saved_count} findings")
             else:
+                # Incomplete collaboration must keep actionable candidates and
+                # evidence without reporting the audit as successfully finished.
+                if isinstance(result.data, dict) and result.data.get("collaboration_run_id"):
+                    await _save_findings(db, task_id, result.data.get("findings", []), project_root=project_root)
+                    saved_findings = await _load_task_findings(db, task_id)
+                    _apply_task_finding_metrics(task, saved_findings)
                 task_was_cancelled = is_task_cancelled(task_id)
                 task.status = AgentTaskStatus.CANCELLED if task_was_cancelled else AgentTaskStatus.FAILED
                 task.completed_at = datetime.now(timezone.utc)
@@ -2584,7 +2595,9 @@ async def create_agent_task(
         target_files=request.target_files,
         max_iterations=request.max_iterations or 50,
         timeout_seconds=request.timeout_seconds or 1800,
-        agent_config={"finding_runtime_stack": coerce_finding_runtime_stack(request.finding_runtime_stack or getattr(settings, "FINDING_RUNTIME_STACK_DEFAULT", FindingRuntimeStack.LEGACY.value)).value},
+        agent_config={"finding_runtime_stack": coerce_finding_runtime_stack(("runtime" if request.execution_mode == "collaborative" else request.finding_runtime_stack or getattr(settings, "FINDING_RUNTIME_STACK_DEFAULT", FindingRuntimeStack.LEGACY.value))).value,
+                      **({"execution_mode": request.execution_mode, "collaboration_concurrency": request.collaboration_concurrency}
+                         if request.execution_mode == "collaborative" else {})},
         created_by=current_user.id,
         audit_scope=request.audit_scope,
     )
@@ -2846,7 +2859,7 @@ async def resume_agent_task(
     current_user: User = Depends(deps.get_current_user),
 ) -> Any:
     """Resume a cancelled, failed, or paused audit task from the latest checkpoint."""
-    task = await db.get(AgentTask, task_id)
+    task = await db.scalar(select(AgentTask).where(AgentTask.id == task_id).with_for_update())
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
 
@@ -2860,10 +2873,22 @@ async def resume_agent_task(
     if task.status not in [AgentTaskStatus.CANCELLED, AgentTaskStatus.FAILED, AgentTaskStatus.PAUSED]:
         raise HTTPException(status_code=400, detail="Task is not resumable")
 
+    if (task.agent_config or {}).get("execution_mode") == "collaborative":
+        from app.services.agent.task_executor import try_collaboration_task_lease
+        if not await try_collaboration_task_lease(db, task_id):
+            raise HTTPException(409, "上次执行仍在停止，请稍后继续，避免重复启动协作任务")
     _cancelled_tasks.discard(task_id)
     _prepare_task_for_resume(task)
     await db.commit()
-    await _schedule_agent_task(background_tasks, task.id)
+    collaborative = (task.agent_config or {}).get("execution_mode") == "collaborative"
+    try:
+        await _schedule_agent_task(background_tasks, task.id,
+            **({"attempt":str(uuid4()), "unlimited":task.timeout_seconds == 0} if collaborative else {}))
+    except Exception:
+        task.status = AgentTaskStatus.FAILED
+        task.error_message = "恢复任务入队失败，可重试"
+        await db.commit()
+        raise HTTPException(503, "Resume queue is unavailable; no new executor was started")
     logger.info(f"Resumed agent task {task.id}")
     return {
         "message": "Task resumed",

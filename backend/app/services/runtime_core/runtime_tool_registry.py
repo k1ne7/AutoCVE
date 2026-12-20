@@ -593,6 +593,10 @@ def build_runtime_tool_registry(
     include_report_finalizer: bool = False,
 ) -> ToolRegistry:
     tools: list[RuntimeTool] = []
+    from app.services.collaboration.context import current_scope
+    if current_scope.get() is not None:
+        from app.services.collaboration.tools import BlackboardRead, BlackboardPublish, BlackboardRelate, KnowledgeSearch, CompleteAuditWork
+        tools.extend([BlackboardRead(), BlackboardPublish(), BlackboardRelate(), KnowledgeSearch(), CompleteAuditWork()])
 
     read_tool = agent_tools.get("read_file")
     if isinstance(read_tool, AgentTool):
@@ -613,9 +617,10 @@ def build_runtime_tool_registry(
         tools.append(CanonicalGrepTool(search_tool=search_tool))
 
     project_root = _infer_project_root(agent_tools)
-    tools.append(CanonicalWriteTool(session_store=session_store, project_root=project_root))
+    if current_scope.get() is None:
+        tools.append(CanonicalWriteTool(session_store=session_store, project_root=project_root))
     shell_backend = agent_tools.get("sandbox_exec") if isinstance(agent_tools.get("sandbox_exec"), AgentTool) else None
-    if project_root:
+    if project_root and current_scope.get() is None:
         bash_executable = detect_bash_executable()
         if bash_executable or shell_backend is not None:
             tools.append(

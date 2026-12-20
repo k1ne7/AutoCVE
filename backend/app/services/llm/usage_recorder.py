@@ -234,6 +234,10 @@ async def start_usage(config, *, task_id=None, user_id=None, agent_type=None):
         "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0,
         "source": "pending", "request_status": "in_flight", "raw_usage": None,
     }
+    from app.services.collaboration.context import current_scope
+    collaboration = current_scope.get()
+    if collaboration is not None:
+        payload["raw_usage"] = {"collaboration": {"run_id": collaboration.run_id, "agent_id": collaboration.agent_id}}
     await _save(payload)
     return payload
 
@@ -249,6 +253,9 @@ async def finish_usage(payload, usage, *, status, estimated=False):
         "prompt_tokens", "completion_tokens", "total_tokens", "input_tokens", "output_tokens",
         "promptTokenCount", "totalTokenCount",
     ))
+    collaboration = (payload.get("raw_usage") or {}).get("collaboration")
+    if collaboration:
+        raw = {**(raw or {}), "collaboration": collaboration}
     now = datetime.now(timezone.utc)
     payload.update(
         created_at=now, finished_at=now, request_status=status, raw_usage=raw,

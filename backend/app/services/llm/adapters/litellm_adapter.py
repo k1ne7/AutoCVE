@@ -486,12 +486,14 @@ class LiteLLMAdapter(BaseLLMAdapter):
                 if tool_delta.get("type"):
                     state["type"] = tool_delta["type"]
                 if tool_delta.get("name"):
-                    state["name"] = f"{state['name']}{tool_delta['name']}"
+                    incoming = str(tool_delta["name"])
+                    previous = state["name"]
+                    state["name"] = incoming if incoming.startswith(previous) else previous if previous == incoming else previous + incoming
                 if tool_delta.get("arguments"):
                     state["arguments"] = f"{state['arguments']}{tool_delta['arguments']}"
                 if index in emitted_tool_calls:
                     continue
-                if state.get("name") and _is_complete_json(state.get("arguments") or ""):
+                if force_flush and state.get("name") and _is_complete_json(state.get("arguments") or ""):
                     emitted_tool_calls.add(index)
                     ready.append(_normalize_stream_tool_call(index, state))
 
@@ -547,7 +549,7 @@ class LiteLLMAdapter(BaseLLMAdapter):
                         "accumulated": accumulated_content,
                     }
 
-                for tool_call in _collect_ready_tool_calls(delta):
+                for tool_call in _collect_ready_tool_calls(delta, force_flush=bool(finish_reason)):
                     collected_tool_calls.append(tool_call)
                     yield {"type": "tool_call", "tool_call": tool_call}
 

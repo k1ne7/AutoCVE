@@ -1462,6 +1462,12 @@ function AgentAuditPageContent() {
         onResume={runtimeSessionCanResume ? handleResumeAudit : undefined}
       />
 
+      <div className="relative z-10 px-4 pb-3">
+        <button className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm font-medium text-emerald-800"
+          onClick={() => navigate(`/agent-audit/${taskId}/collaboration`)}>
+          打开协作工作台 · 探索链路与中途引导
+        </button>
+      </div>
       {/* Main content */}
       <div className="relative z-10 flex min-h-0 flex-1 overflow-hidden px-4 pb-4">
         {/* Left Panel - Activity Log */}

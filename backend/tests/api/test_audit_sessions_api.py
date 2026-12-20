@@ -12,7 +12,16 @@ from app.api import deps
 from app.api.v1.endpoints import audit_sessions as audit_sessions_endpoint
 from app.api.v1.endpoints.audit_sessions import router as audit_sessions_router
 from app.db.base import Base
+from app.models.user import User
+from app.models.project import Project
 from app.models.audit_session import AuditHandoff, AuditMemory, AuditSession, AuditSessionMessage, AuditSkill, AuditSkillInvocation, AuditToolCall
+
+
+async def seed_session_owner(factory):
+    async with factory() as db:
+        db.add(User(id="user-1", email="owner@example.test", hashed_password="x"))
+        db.add(Project(id="project-1", name="demo", owner_id="user-1", source_type="repository"))
+        await db.commit()
 
 
 def build_test_app() -> FastAPI:
@@ -28,6 +37,7 @@ async def test_get_audit_session_detail_messages_tool_calls_skills_and_memories(
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+    await seed_session_owner(session_factory)
 
     async with session_factory() as db:
         session = AuditSession(
@@ -148,6 +158,7 @@ async def test_post_follow_up_message_appends_to_session():
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+    await seed_session_owner(session_factory)
 
     async with session_factory() as db:
         session = AuditSession(
@@ -195,6 +206,7 @@ async def test_resume_audit_session_enqueues_once_and_rejects_duplicate_running_
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+    await seed_session_owner(session_factory)
     async with session_factory() as db:
         session = AuditSession(
             project_id="project-1",
@@ -247,6 +259,7 @@ async def test_get_audit_session_handoffs():
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+    await seed_session_owner(session_factory)
 
     async with session_factory() as db:
         session = AuditSession(
@@ -298,6 +311,7 @@ async def test_post_follow_up_message_continues_runtime_session(monkeypatch):
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+    await seed_session_owner(session_factory)
 
     async with session_factory() as db:
         session = AuditSession(
@@ -362,6 +376,7 @@ async def test_post_follow_up_message_can_generate_report_and_sync(monkeypatch):
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+    await seed_session_owner(session_factory)
 
     async with session_factory() as db:
         session = AuditSession(
@@ -454,6 +469,7 @@ async def test_stream_follow_up_message_for_runtime_session_uses_audit_chat_runt
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+    await seed_session_owner(session_factory)
 
     async with session_factory() as db:
         session = AuditSession(
@@ -540,6 +556,7 @@ async def test_stream_follow_up_message_can_generate_report_and_sync(monkeypatch
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+    await seed_session_owner(session_factory)
 
     async with session_factory() as db:
         session = AuditSession(
@@ -633,6 +650,7 @@ async def test_stream_follow_up_message_surfaces_generate_report_error(monkeypat
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+    await seed_session_owner(session_factory)
 
     async with session_factory() as db:
         session = AuditSession(

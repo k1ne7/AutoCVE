@@ -25,6 +25,10 @@ class _FakeDB:
         self._project = project
         self.commit = AsyncMock()
 
+    async def scalar(self, statement):
+        assert statement is not None
+        return self._task
+
     async def get(self, model, key, options=None):
         del options
         if model is AgentTask and key == self._task.id:
@@ -35,7 +39,8 @@ class _FakeDB:
 
 
 @pytest.mark.asyncio
-async def test_resume_agent_task_resets_task_and_schedules_background_execution():
+async def test_resume_agent_task_resets_task_and_schedules_background_execution(monkeypatch):
+    monkeypatch.setattr(agent_tasks_endpoint, "should_use_worker_queue", lambda: False)
     task = AgentTask(
         id="task-1",
         project_id="project-1",

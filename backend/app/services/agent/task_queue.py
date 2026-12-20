@@ -37,12 +37,12 @@ class AgentTaskQueue:
             )
         return self.arq_pool
 
-    async def enqueue(self, task_id: str, *, unlimited: bool = False) -> None:
+    async def enqueue(self, task_id: str, *, unlimited: bool = False, attempt: str | None = None) -> None:
         pool = await self._pool()
         await pool.enqueue_job(
             UNLIMITED_AGENT_TASK_JOB_NAME if unlimited else AGENT_TASK_JOB_NAME,
             str(task_id),
-            _job_id=f"agent-task:{task_id}",
+            _job_id=f"agent-task:{task_id}" + (f":{attempt}" if attempt else ""),
             _queue_name=self.queue_name,
         )
 
@@ -56,9 +56,9 @@ class AgentTaskQueue:
                 await result
 
 
-async def enqueue_agent_task(task_id: str, *, unlimited: bool = False) -> None:
+async def enqueue_agent_task(task_id: str, *, unlimited: bool = False, attempt: str | None = None) -> None:
     queue = AgentTaskQueue()
     try:
-        await queue.enqueue(task_id, unlimited=unlimited)
+        await queue.enqueue(task_id, unlimited=unlimited, **({"attempt":attempt} if attempt else {}))
     finally:
         await queue.close()

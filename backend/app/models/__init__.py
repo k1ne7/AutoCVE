@@ -42,3 +42,7 @@ from .one_click_cve import (
     OneClickCveProjectStatus,
 )
 from .llm_usage import LLMUsageRecord
+from .collaboration import (
+    CollaborationRun, CollaborationAgent, BlackboardEntry, BlackboardRevision,
+    AuditRelation, CollaborationCommand, CollaborationEvent, KnowledgeCase, KnowledgeCaseRevision,
+)

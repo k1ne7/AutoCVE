@@ -1,8 +1,10 @@
-import type { ReactNode } from 'react';
+import { lazy, Suspense, type ReactNode } from 'react';
 
 import Account from '@/pages/Account';
 import AdminDashboard from '@/pages/AdminDashboard';
 import AgentAudit from '@/pages/AgentAudit';
+const CollaborationPage = lazy(() => import('@/pages/Collaboration'));
+const KnowledgeCases = lazy(() => import('@/pages/KnowledgeCases'));
 import AuditSession from '@/pages/AuditSession';
 import AuditTasks from '@/pages/AuditTasks';
 import CheckmarxScan from '@/pages/CheckmarxScan';
@@ -28,6 +30,8 @@ export interface RouteConfig {
 // const enableCheckmarxScan = import.meta.env.VITE_ENABLE_CHECKMARX_SCAN === 'true';
 const enableCheckmarxScan = false;
 const routes: RouteConfig[] = [
+  { name: '协作审计工作台', labelKey: 'routes.collaboration', path: '/agent-audit/:taskId/collaboration', element: <Suspense fallback={<div className="p-6">加载协作工作台…</div>}><CollaborationPage /></Suspense>, visible: false },
+  { name: '漏洞案例库', labelKey: 'routes.knowledgeCases', path: '/knowledge-cases', element: <Suspense fallback={<div className="p-6">加载案例库…</div>}><KnowledgeCases /></Suspense>, visible: true },
   { name: '首页', labelKey: "routes.home", path: '/', element: <HomeCover />, visible: true },
   { name: 'Agent审计详情', labelKey: "routes.agentAuditDetail", path: '/agent-audit/:taskId', element: <AgentAudit />, visible: false },
   { name: '审计会话', labelKey: "routes.auditSession", path: '/audit-sessions/:sessionId', element: <AuditSession />, visible: false },

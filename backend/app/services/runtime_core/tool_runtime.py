@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
@@ -532,7 +532,18 @@ class ToolOrchestrator:
             active_keys = set()
         return batches
 
-    async def _execute_prepared_call(
+    async def _execute_prepared_call(self, prepared_call, **kwargs):
+        from app.services.collaboration.context import before_tool, observe_tool, runtime_tool_active
+        await before_tool(prepared_call.request.name)
+        marker = runtime_tool_active.set(True)
+        try:
+            record = await self._execute_prepared_call_impl(prepared_call, **kwargs)
+        finally:
+            runtime_tool_active.reset(marker)
+        await observe_tool(kwargs["session_id"], record)
+        return record
+
+    async def _execute_prepared_call_impl(
         self,
         prepared_call: _PreparedToolCall,
         *,

@@ -120,6 +120,9 @@ class AgentTool(ABC):
     
     async def execute(self, **kwargs) -> ToolResult:
         """执行工具（带计时和日志）"""
+        from app.services.collaboration.context import before_tool, observe_legacy_tool, runtime_tool_active
+        if not runtime_tool_active.get():
+            await before_tool(self.name)
         start_time = time.time()
         
         try:
@@ -143,6 +146,7 @@ class AgentTool(ABC):
         
         logger.debug(f"Tool '{self.name}' completed in {duration_ms}ms, success={result.success}")
         
+        await observe_legacy_tool(self.name, kwargs, result)
         return result
     
     def get_langchain_tool(self):

@@ -472,6 +472,7 @@ async def queue_runtime_session_resume(
     task = await db.get(AgentTask, session.task_id) if session.task_id else None
     if task is not None and task.created_by != current_user_id:
         raise HTTPException(status_code=403, detail="No permission to resume this audit session")
+    await _assert_no_active_collaboration(db, session)
     if session.runtime_stack != "runtime":
         raise HTTPException(status_code=400, detail="Only runtime audit sessions can be resumed")
     if session.state == "running":
@@ -708,7 +709,7 @@ async def get_audit_session(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(deps.get_current_user),
 ) -> AuditSessionResponse:
-    session = await db.get(AuditSession, session_id)
+    session = await _owned_session(db, session_id, current_user)
     if session is None:
         raise HTTPException(status_code=404, detail="Audit session not found")
     if session.task_id:
@@ -735,6 +736,7 @@ async def get_audit_session(
     return response
 
 
+
 @router.post("/{session_id}/resume", response_model=AuditSessionResumeResponse, status_code=202)
 async def resume_audit_session(
     session_id: str,
@@ -751,13 +753,14 @@ async def resume_audit_session(
     return AuditSessionResumeResponse(session_id=session_id, status="running", message="Audit session resume job queued")
 
 
+
 @router.get("/{session_id}/messages", response_model=list[AuditSessionMessageResponse])
 async def list_audit_session_messages(
     session_id: str,
     db: AsyncSession = Depends(get_db),
     _: User = Depends(deps.get_current_user),
 ) -> list[AuditSessionMessageResponse]:
-    session = await db.get(AuditSession, session_id)
+    session = await _owned_session(db, session_id, _)
     if session is None:
         raise HTTPException(status_code=404, detail="Audit session not found")
 
@@ -769,13 +772,14 @@ async def list_audit_session_messages(
     return [_to_message_response(message) for message in result.scalars().all()]
 
 
+
 @router.get("/{session_id}/tool-calls", response_model=list[AuditSessionToolCallResponse])
 async def list_audit_session_tool_calls(
     session_id: str,
     db: AsyncSession = Depends(get_db),
     _: User = Depends(deps.get_current_user),
 ) -> list[AuditSessionToolCallResponse]:
-    session = await db.get(AuditSession, session_id)
+    session = await _owned_session(db, session_id, _)
     if session is None:
         raise HTTPException(status_code=404, detail="Audit session not found")
 
@@ -787,13 +791,14 @@ async def list_audit_session_tool_calls(
     return [AuditSessionToolCallResponse.model_validate(tool_call) for tool_call in result.scalars().all()]
 
 
+
 @router.get("/{session_id}/model-attempts", response_model=list[AuditModelStreamAttemptResponse])
 async def list_audit_session_model_attempts(
     session_id: str,
     db: AsyncSession = Depends(get_db),
     _: User = Depends(deps.get_current_user),
 ) -> list[AuditModelStreamAttemptResponse]:
-    session = await db.get(AuditSession, session_id)
+    session = await _owned_session(db, session_id, _)
     if session is None:
         raise HTTPException(status_code=404, detail="Audit session not found")
     result = await db.execute(
@@ -804,13 +809,14 @@ async def list_audit_session_model_attempts(
     return [AuditModelStreamAttemptResponse.model_validate(item) for item in result.scalars().all()]
 
 
+
 @router.get("/{session_id}/skills", response_model=list[AuditSessionSkillResponse])
 async def list_audit_session_skills(
     session_id: str,
     db: AsyncSession = Depends(get_db),
     _: User = Depends(deps.get_current_user),
 ) -> list[AuditSessionSkillResponse]:
-    session = await db.get(AuditSession, session_id)
+    session = await _owned_session(db, session_id, _)
     if session is None:
         raise HTTPException(status_code=404, detail="Audit session not found")
 
@@ -822,13 +828,14 @@ async def list_audit_session_skills(
     return [AuditSessionSkillResponse.model_validate(skill) for skill in result.scalars().all()]
 
 
+
 @router.get("/{session_id}/skill-invocations", response_model=list[AuditSessionSkillInvocationResponse])
 async def list_audit_session_skill_invocations(
     session_id: str,
     db: AsyncSession = Depends(get_db),
     _: User = Depends(deps.get_current_user),
 ) -> list[AuditSessionSkillInvocationResponse]:
-    session = await db.get(AuditSession, session_id)
+    session = await _owned_session(db, session_id, _)
     if session is None:
         raise HTTPException(status_code=404, detail="Audit session not found")
 
@@ -840,13 +847,14 @@ async def list_audit_session_skill_invocations(
     return [AuditSessionSkillInvocationResponse.model_validate(invocation) for invocation in result.scalars().all()]
 
 
+
 @router.get("/{session_id}/memories", response_model=list[AuditSessionMemoryResponse])
 async def list_audit_session_memories(
     session_id: str,
     db: AsyncSession = Depends(get_db),
     _: User = Depends(deps.get_current_user),
 ) -> list[AuditSessionMemoryResponse]:
-    session = await db.get(AuditSession, session_id)
+    session = await _owned_session(db, session_id, _)
     if session is None:
         raise HTTPException(status_code=404, detail="Audit session not found")
 
@@ -858,13 +866,14 @@ async def list_audit_session_memories(
     return [AuditSessionMemoryResponse.model_validate(memory) for memory in result.scalars().all()]
 
 
+
 @router.get("/{session_id}/handoffs", response_model=list[AuditSessionHandoffResponse])
 async def list_audit_session_handoffs(
     session_id: str,
     db: AsyncSession = Depends(get_db),
     _: User = Depends(deps.get_current_user),
 ) -> list[AuditSessionHandoffResponse]:
-    session = await db.get(AuditSession, session_id)
+    session = await _owned_session(db, session_id, _)
     if session is None:
         raise HTTPException(status_code=404, detail="Audit session not found")
 
@@ -876,6 +885,7 @@ async def list_audit_session_handoffs(
     return [AuditSessionHandoffResponse.model_validate(handoff) for handoff in result.scalars().all()]
 
 
+
 @router.post("/{session_id}/messages", response_model=AuditSessionMessageMutationResponse)
 async def create_audit_session_message(
     session_id: str,
@@ -883,9 +893,10 @@ async def create_audit_session_message(
     db: AsyncSession = Depends(get_db),
     _: User = Depends(deps.get_current_user),
 ) -> AuditSessionMessageMutationResponse:
-    session = await db.get(AuditSession, session_id)
+    session = await _owned_session(db, session_id, _)
     if session is None:
         raise HTTPException(status_code=404, detail="Audit session not found")
+    await _assert_no_active_collaboration(db, session)
     mode = str(payload.mode or "chat").strip() or "chat"
     if mode not in {"chat", "generate_report_and_sync"}:
         raise HTTPException(status_code=400, detail="Unsupported audit session message mode")
@@ -933,6 +944,7 @@ async def create_audit_session_message(
     )
 
 
+
 @router.post("/{session_id}/messages/stream")
 async def stream_audit_session_message(
     session_id: str,
@@ -940,9 +952,10 @@ async def stream_audit_session_message(
     db: AsyncSession = Depends(get_db),
     _: User = Depends(deps.get_current_user),
 ) -> StreamingResponse:
-    session = await db.get(AuditSession, session_id)
+    session = await _owned_session(db, session_id, _)
     if session is None:
         raise HTTPException(status_code=404, detail="Audit session not found")
+    await _assert_no_active_collaboration(db, session)
     mode = str(payload.mode or "chat").strip() or "chat"
     if mode not in {"chat", "generate_report_and_sync"}:
         raise HTTPException(status_code=400, detail="Unsupported audit session message mode")
@@ -1150,3 +1163,23 @@ async def stream_audit_session_message(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
     )
+
+
+
+async def _owned_session(db, session_id, user):
+    session = await db.get(AuditSession, session_id)
+    if session is None:
+        raise HTTPException(404, "Audit session not found")
+    task = await db.get(AgentTask, session.task_id) if session.task_id else None
+    project = await db.get(Project, session.project_id)
+    if not ((task and task.created_by == user.id) or (project and project.owner_id == user.id)):
+        raise HTTPException(404, "Audit session not found")
+    return session
+
+
+async def _assert_no_active_collaboration(db, session):
+    from app.models.collaboration import CollaborationRun
+    run = (await db.execute(select(CollaborationRun).where(
+        CollaborationRun.task_id == session.task_id))).scalar_one_or_none()
+    if run and run.status in {"running", "pausing", "paused", "cancelling"}:
+        raise HTTPException(409, "请在协作工作台发送引导，避免为同一 Agent 启动并发会话")

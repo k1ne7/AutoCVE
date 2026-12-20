@@ -1,4 +1,4 @@
-﻿import asyncio
+import asyncio
 import logging
 import os
 from dataclasses import dataclass
@@ -681,6 +681,9 @@ class OrchestratorAgent(BaseAgent):
         return selected[: plan.verification_limit]
 
     async def run(self, input_data: Dict[str, Any]) -> AgentResult:
+        if input_data.get("config", {}).get("execution_mode") == "collaborative":
+            from app.services.collaboration.runner import CollaborativeAuditRunner
+            return await CollaborativeAuditRunner(self).run(input_data)
         import time
 
         start_time = time.time()

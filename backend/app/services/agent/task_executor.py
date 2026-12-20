@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from typing import Any, Callable, Dict, Set
 
@@ -28,14 +29,8 @@ def request_agent_task_cancellation(task_id: str) -> None:
     if runner and hasattr(runner, "cancel"):
         runner.cancel()
 
-    from app.services.agent.core.graph_controller import stop_all_agents
-
-    try:
-        stop_result = stop_all_agents(exclude_root=False)
-        logger.info("[Cancel] Stopped all agents: %s", stop_result)
-    except Exception as exc:
-        logger.warning("[Cancel] Failed to stop agents via registry: %s", exc)
-
+    # The task's orchestrator and asyncio parent own their child executions.
+    # A process-global "stop all" would cancel unrelated concurrent audits.
     asyncio_task = _running_asyncio_tasks.get(task_id)
     if asyncio_task and not asyncio_task.done():
         asyncio_task.cancel()
@@ -60,8 +55,32 @@ async def _watch_task_cancellation(
             return
 
 
+async def try_collaboration_task_lease(db, task_id: str) -> bool:
+    """A transaction-scoped coordinator lock, released on commit or worker death."""
+    from sqlalchemy import text
+    if db.bind.dialect.name != "postgresql":
+        return True
+    key = int.from_bytes(hashlib.sha256(("collaboration:"+task_id).encode()).digest()[:8], "big", signed=True)
+    return bool(await db.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key":key}))
+
+
 async def execute_agent_task(task_id: str) -> None:
     """Service entrypoint for executing an agent audit task."""
     from app.api.v1.endpoints.agent_tasks import _execute_agent_task_impl
+    from app.db.session import AsyncSessionLocal
 
-    await _execute_agent_task_impl(task_id)
+    async with AsyncSessionLocal() as db:
+        task = await db.get(AgentTask, task_id)
+        collaborative = bool(task and (task.agent_config or {}).get("execution_mode") == "collaborative")
+    if not collaborative:
+        await _execute_agent_task_impl(task_id)
+        return
+    async with AsyncSessionLocal() as lease:
+        async with lease.begin():
+            if not await try_collaboration_task_lease(lease, task_id):
+                logger.info("Ignored duplicate coordinator job for task %s", task_id)
+                return
+            task = await lease.get(AgentTask, task_id)
+            if not task or task.status in {AgentTaskStatus.COMPLETED, AgentTaskStatus.CANCELLED}:
+                return
+            await _execute_agent_task_impl(task_id)

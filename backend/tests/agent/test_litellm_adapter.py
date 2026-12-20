@@ -7,6 +7,32 @@ from app.services.llm.adapters.litellm_adapter import LiteLLMAdapter
 from app.services.llm.types import LLMConfig, LLMMessage, LLMProvider, LLMRequest
 
 
+@pytest.fixture(autouse=True)
+def offline_metering(monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.services.llm import usage_recorder
+    monkeypatch.setattr(usage_recorder, "_persist", AsyncMock(return_value=True))
+    monkeypatch.setattr(usage_recorder, "replay_usage", AsyncMock())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("names", [("Bash", "Bash"), ("Ba", "sh")])
+async def test_stream_names_accept_repeated_snapshots_and_fragments(monkeypatch, names):
+    async def completion(**kwargs):
+        return _StreamResponse([
+            _Chunk(choices=[_Choice(delta=_Delta(tool_calls=[_ToolCallDelta(id="call", function=_FunctionDelta(name=names[0], arguments='{"command":'))]))]),
+            _Chunk(choices=[_Choice(delta=_Delta(tool_calls=[_ToolCallDelta(function=_FunctionDelta(name=names[1], arguments='"pwd"}'))]), finish_reason="tool_calls")]),
+        ])
+    import litellm
+    monkeypatch.setattr(litellm, "acompletion", completion)
+    adapter = LiteLLMAdapter(LLMConfig(LLMProvider.OPENAI, "test", "gpt-4o"))
+    events = [event async for event in adapter.stream_complete(LLMRequest(messages=[]))]
+    calls = [event["tool_call"] for event in events if event["type"] == "tool_call"]
+    assert len(calls) == 1
+    assert calls[0]["name"] == "Bash"
+    assert calls[0]["arguments"] == '{"command":"pwd"}'
+
+
 class _FunctionDelta:
     def __init__(self, *, name=None, arguments=None):
         self.name = name

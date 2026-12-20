@@ -80,6 +80,8 @@ export default function CreateAgentTaskDialog({
   const [excludePatterns, setExcludePatterns] = useState(DEFAULT_EXCLUDES);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [executionMode, setExecutionMode] = useState<"sequential" | "collaborative">("collaborative");
+  const [concurrency, setConcurrency] = useState(3);
 
   // ZIP 文件状态
   const [zipFile, setZipFile] = useState<File | null>(null);
@@ -203,11 +205,15 @@ export default function CreateAgentTaskDialog({
         exclude_patterns: excludePatterns,
         target_files: selectedFiles,
         verification_level: "sandbox",
+        execution_mode: executionMode,
+        collaboration_concurrency: concurrency,
+        finding_runtime_stack: executionMode === "collaborative" ? "runtime" : undefined,
+        version_label: branch || "main",
       });
 
       onOpenChange(false);
       toast.success("Agent 审计任务已创建");
-      navigate(`/agent-audit/${agentTask.id}`);
+      navigate(`/agent-audit/${agentTask.id}${executionMode === "collaborative" ? "/collaboration" : ""}`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "创建失败";
       toast.error(msg);
@@ -376,6 +382,18 @@ export default function CreateAgentTaskDialog({
                 </div>
               )}
 
+              <div className="grid grid-cols-2 gap-3 rounded-xl border p-3">
+                <label className="space-y-1 text-xs"><span>审计执行方式</span>
+                  <select aria-label="审计执行方式" className="w-full rounded-lg border p-2" value={executionMode} onChange={e => setExecutionMode(e.target.value as "sequential" | "collaborative")}>
+                    <option value="collaborative">多 Agent 并行协作</option><option value="sequential">原有阶段执行</option>
+                  </select>
+                </label>
+                <label className="space-y-1 text-xs"><span>并行分析额度</span>
+                  <select aria-label="并行分析额度" className="w-full rounded-lg border p-2" value={concurrency} disabled={executionMode !== "collaborative"} onChange={e => setConcurrency(Number(e.target.value))}>
+                    {[2,3,4].map(n => <option key={n} value={n}>{n} 个实例</option>)}
+                  </select>
+                </label>
+              </div>
               {/* 高级选项 */}
               <Collapsible open={showAdvanced} onOpenChange={setShowAdvanced}>
                 <CollapsibleTrigger className="flex items-center gap-2 text-xs font-mono text-muted-foreground hover:text-foreground transition-colors">

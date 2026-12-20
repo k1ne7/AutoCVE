@@ -23,3 +23,6 @@ api_router.include_router(vulnerabilities.router, prefix='/vulnerabilities', tag
 api_router.include_router(checkmarx.router, prefix="/checkmarx", tags=["checkmarx"])
 api_router.include_router(one_click_cve.router, prefix="/one-click-cve", tags=["one-click-cve"])
 api_router.include_router(token_usage.router, prefix="/token-usage", tags=["token-usage"])
+
+from app.api.v1.endpoints import collaboration
+api_router.include_router(collaboration.router, prefix="/collaboration", tags=["collaboration"])

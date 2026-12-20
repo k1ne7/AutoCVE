@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Agent Tasks API
  * Agent 瀹¤浠诲姟鐩稿叧鐨?API 璋冪敤
  */
@@ -196,6 +196,8 @@ export interface CreateAgentTaskRequest {
   token_budget?: number;
   timeout_seconds?: number;
   finding_runtime_stack?: "legacy" | "runtime";
+  execution_mode?: "sequential" | "collaborative";
+  collaboration_concurrency?: number;
 }
 
 export interface AgentTaskSummary {

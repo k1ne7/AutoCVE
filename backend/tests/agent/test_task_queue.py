@@ -55,3 +55,11 @@ async def test_unlimited_task_uses_distinct_function_and_same_deduplication_id()
     await queue.enqueue("task-1", unlimited=True)
     assert pool.jobs[0][0] == UNLIMITED_AGENT_TASK_JOB_NAME
     assert pool.jobs[0][2]["_job_id"] == "agent-task:task-1"
+
+
+@pytest.mark.asyncio
+async def test_collaboration_resume_uses_a_fresh_attempt_id():
+    pool = _FakeArqPool()
+    queue = AgentTaskQueue(arq_pool=pool)
+    await queue.enqueue("task-1", unlimited=True, attempt="retry-2")
+    assert pool.jobs[0][2]["_job_id"] == "agent-task:task-1:retry-2"

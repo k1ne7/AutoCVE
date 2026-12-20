@@ -639,6 +639,8 @@ class LLMService:
         track_usage: bool = True,
     ) -> Dict[str, Any]:
         # track_usage is retained for compatibility; each adapter request is always metered.
+        from app.services.collaboration.context import prepare_messages
+        messages = await prepare_messages(messages)
         config = self.get_agent_config(agent_type)
         adapter = LLMFactory.create_adapter(config)
         request = LLMRequest(
@@ -694,6 +696,8 @@ class LLMService:
         parallel_tool_calls: Optional[bool] = None,
         retry_enabled: bool = True,
     ) -> AsyncGenerator[Dict[str, Any], None]:
+        from app.services.collaboration.context import prepare_messages
+        messages = await prepare_messages(messages)
         config = self.get_agent_config(agent_type)
         adapter = LLMFactory.create_adapter(config)
         request = LLMRequest(
