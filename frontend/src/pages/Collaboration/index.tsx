@@ -1,12 +1,12 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useNavigate } from 'react-router-dom';
 import { ReactFlow, Background, Controls, MiniMap, Handle, Position, useNodesState, type NodeProps, type ReactFlowInstance } from '@xyflow/react';
 import ELK from 'elkjs/lib/elk-api.js';
 import ElkWorker from 'elkjs/lib/elk-worker.min.js?worker';
 import '@xyflow/react/dist/style.css';
 import { toast } from 'sonner';
 import { ArrowLeft, BookOpen, LayoutGrid, Pause, Play, RefreshCw, Send, Square, X } from 'lucide-react';
-import { getCollaboration, getCollaborationHistory, restartCollaboration, getBlackboardEntry, readCollaborationEvents, sendAuditCommand,
+import { startReadonlyFollowup, getCollaboration, getCollaborationHistory, restartCollaboration, getBlackboardEntry, readCollaborationEvents, sendAuditCommand,
   type BlackboardEntry, type CollaborationEvent, type CollaborationSnapshot } from '@/shared/api/collaboration';
 import { graphFromSnapshot, kindColors, kindLabels, statusLabels, type AuditNode } from './graph';
 
@@ -29,6 +29,7 @@ const EMPTY: CollaborationSnapshot = { enabled: false, run: null, agents: [], en
 
 export default function CollaborationPage() {
   const { taskId = '' } = useParams();
+  const navigate = useNavigate();
   const [snapshot, setSnapshot] = useState<CollaborationSnapshot>(EMPTY);
   const [history, setHistory] = useState<CollaborationSnapshot | null>(null);
   const [historyInput, setHistoryInput] = useState('');
@@ -66,7 +67,9 @@ export default function CollaborationPage() {
   }, [taskId]);
 
   useEffect(() => {
-    setSnapshot(EMPTY); setHistory(null); setEvents([]); cursor.current = 0; fitted.current = false;
+    setSnapshot(EMPTY); setHistory(null); setEvents([]); setSelectedId(null); setDetail(null); setRevisions([]);
+    setTarget(''); setAgentFilter(''); setStatusFilter(''); setSearch(''); setHistoryInput('');
+    cursor.current = 0; fitted.current = false;
     try { positions.current = JSON.parse(localStorage.getItem(`audit-layout:${taskId}`) || '{}'); } catch { positions.current = {}; }
     void refresh();
     const timer = window.setInterval(() => void refresh(), 5000);
@@ -74,7 +77,7 @@ export default function CollaborationPage() {
   }, [refresh, taskId]);
 
   useEffect(() => {
-    if (!snapshot.run) return;
+    if (!snapshot.run || snapshot.legacy) return;
     const controller = new AbortController();
     let refreshTimer: ReturnType<typeof setTimeout> | undefined;
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -92,7 +95,7 @@ export default function CollaborationPage() {
     };
     void connect();
     return () => { controller.abort(); clearTimeout(refreshTimer); clearTimeout(reconnectTimer); setConnected(false); };
-  }, [snapshot.run?.id, taskId, refresh]);
+  }, [snapshot.run?.id, snapshot.legacy, taskId, refresh]);
 
   const visible = useMemo(() => {
     const query = search.toLocaleLowerCase();
@@ -125,7 +128,7 @@ export default function CollaborationPage() {
 
   useEffect(() => {
     setDetail(null); setRevisions([]);
-    if (!selectedId || !view.entries.some(entry => entry.id === selectedId)) return;
+    if (!selectedId || view.run?.task_id !== taskId || !view.entries.some(entry => entry.id === selectedId)) return;
     if (history) { setDetail(view.entries.find(entry => entry.id === selectedId) || null); return; }
     let cancelled = false;
     getBlackboardEntry(taskId, selectedId).then(value => {
@@ -138,6 +141,12 @@ export default function CollaborationPage() {
     if (kind === 'guide' && !guidance.trim()) return;
     setBusy(true);
     try {
+      if (followupMode && kind === 'guide') {
+        const next = await startReadonlyFollowup(taskId, guidance, selectedEntry?.id);
+        setGuidance('');
+        navigate(`/agent-audit/${next.task_id}/collaboration`);
+        return;
+      }
       await sendAuditCommand(taskId, { kind, content: kind === 'guide' ? guidance : undefined,
         target_id: target || undefined, target_entry_id: kind === 'guide' ? selectedId && snapshot.entries.some(entry => entry.id === selectedId) ? selectedId : undefined : undefined });
       if (kind === 'guide') setGuidance('');
@@ -147,7 +156,8 @@ export default function CollaborationPage() {
     finally { setBusy(false); }
   }
 
-  const active = !history && Boolean(snapshot.run && ['running', 'pausing', 'paused', 'cancelling'].includes(snapshot.run.status));
+  const active = !history && !snapshot.legacy && Boolean(snapshot.run && ['running', 'pausing', 'paused', 'cancelling'].includes(snapshot.run.status));
+  const followupMode = Boolean(snapshot.legacy || (snapshot.run && ['completed','cancelled','needs_review','failed'].includes(snapshot.run.status)));
   const selectedAgent = view.agents.find(agent => agent.id === selectedId);
   const selectedEntry = detail || view.entries.find(entry => entry.id === selectedId);
   const usage = history ? [] : snapshot.usage || [];
@@ -164,11 +174,11 @@ export default function CollaborationPage() {
         <p className="mt-1 text-sm text-slate-500">{snapshot.agents.length} 个 Agent · {snapshot.entries.filter(e => e.kind === 'candidate').length} 条候选 · {snapshot.entries.filter(e => e.kind === 'evidence').length} 份证据
           <span className="ml-3">{statusLabels[snapshot.run?.status || ''] || (snapshot.pending ? '等待开始' : '暂无协作记录')}</span>
           <span className={`ml-3 ${connected ? 'text-emerald-600' : 'text-amber-600'}`}>{connected ? '实时连接' : '定期同步'}</span></p></div>
-      <div className="flex w-full flex-wrap gap-4 text-xs text-slate-500"><span>真实报告用量 {reported.toLocaleString()} tokens</span><span>估算 {estimated.toLocaleString()} tokens</span>{unknownRequests > 0 && <span className="text-amber-700">{unknownRequests} 次请求用量未完整返回</span>}</div>
+      {snapshot.legacy ? <p className="w-full text-xs text-slate-500">旧记录不提供按 Agent 的 Token 汇总，请到用量统计查看已有记录。</p> : <div className="flex w-full flex-wrap gap-4 text-xs text-slate-500"><span>真实报告用量 {reported.toLocaleString()} tokens</span><span>估算 {estimated.toLocaleString()} tokens</span>{unknownRequests > 0 && <span className="text-amber-700">{unknownRequests} 次请求用量未完整返回</span>}</div>}
       <div className="flex flex-wrap gap-2"><Link className={buttonClass} to="/knowledge-cases"><BookOpen size={16} />漏洞案例库</Link>
         <button className={buttonClass} onClick={() => void refresh()}><RefreshCw size={16} />刷新</button>
         <button className={buttonClass} disabled={!active || busy} onClick={() => void command('pause')}><Pause size={16} />暂停</button>
-        <button className={buttonClass} disabled={Boolean(history) || busy || !(active || ['needs_review','cancelled'].includes(snapshot.run?.status || ''))} onClick={async () => {
+        <button className={buttonClass} disabled={Boolean(history) || Boolean(snapshot.legacy) || busy || !(active || ['needs_review','cancelled'].includes(snapshot.run?.status || ''))} onClick={async () => {
           if (active) { await command('resume'); return; }
           setBusy(true);
           try { await restartCollaboration(taskId); toast.success('继续执行已入队，已完成阶段和黑板记录会保留'); await refresh(); }
@@ -176,6 +186,8 @@ export default function CollaborationPage() {
         }}><Play size={16} />继续执行</button>
         <button className={`${buttonClass} text-red-600`} disabled={!active || busy} onClick={() => void command('cancel')}><Square size={16} />取消执行</button></div>
     </header>
+    {followupMode && !snapshot.legacy && <p className="rounded-xl border bg-amber-50 p-3 text-sm">此轮执行已结束。追加要求将创建关联的只读协作审查，原任务记录保留。</p>}
+    {snapshot.notice && <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{snapshot.notice}</p>}
     {error && <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-700">{error}</p>}
     {!snapshot.run && <p className="rounded-xl border bg-white p-4 text-sm text-slate-500">{snapshot.enabled ? '协作任务准备中，开始执行后会显示工作项与证据。' : '此任务使用原有执行模式。新建任务时可选择多 Agent 并行协作。'}</p>}
     <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_360px]">
@@ -187,7 +199,7 @@ export default function CollaborationPage() {
           <select aria-label="筛选状态" value={statusFilter} onChange={e => setStatusFilter(e.target.value)} className="rounded-lg border p-2 text-xs"><option value="">全部状态</option>{Object.entries(statusLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select>
           <label className="flex items-center gap-1 text-xs"><input type="checkbox" checked={showEvidence} onChange={e => setShowEvidence(e.target.checked)} />显示工具证据</label>
           <input aria-label="历史事件序号" type="number" min="0" max={snapshot.run?.revision || 0} value={historyInput} onChange={e => setHistoryInput(e.target.value)} placeholder={`历史序号 / ${snapshot.run?.revision || 0}`} className="w-36 rounded-lg border px-2 py-2 text-xs" />
-          <button className={buttonClass} disabled={busy || historyInput === '' || !snapshot.run} onClick={async () => {
+          <button className={buttonClass} disabled={Boolean(snapshot.legacy) || busy || historyInput === '' || !snapshot.run} onClick={async () => {
             setBusy(true);
             try { setHistory(await getCollaborationHistory(taskId, Number(historyInput))); setSelectedId(null); }
             catch { toast.error('读取历史失败'); } finally { setBusy(false); }
@@ -207,11 +219,11 @@ export default function CollaborationPage() {
       </section>
       <aside className="space-y-4">
         <section className="rounded-2xl border bg-white p-4"><h2 className="font-semibold">中途引导</h2>
-          <select aria-label="引导范围" value={target} onChange={e => setTarget(e.target.value)} className="my-3 w-full rounded-lg border p-2 text-sm"><option value="">整个审计任务</option>{snapshot.agents.filter(agent => !['completed', 'failed', 'cancelled', 'blocked'].includes(agent.status)).map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}</select>
+          <select disabled={snapshot.legacy} aria-label="引导范围" value={target} onChange={e => setTarget(e.target.value)} className="my-3 w-full rounded-lg border p-2 text-sm"><option value="">整个审计任务</option>{snapshot.agents.filter(agent => !['completed', 'failed', 'cancelled', 'blocked'].includes(agent.status)).map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}</select>
           {selectedEntry && <p className="mb-2 text-xs text-violet-700">关联节点 · {selectedEntry.title}</p>}
           <textarea aria-label="追加审计引导" className="min-h-28 w-full resize-y rounded-xl border bg-slate-50 p-3 text-sm" maxLength={8000} value={guidance} onChange={e => setGuidance(e.target.value)} placeholder="补充业务规则、重点模块或需要核实的证据…" />
-          <button className={`${buttonClass} mt-2 w-full justify-center bg-emerald-50`} disabled={!active || busy || !guidance.trim()} onClick={() => void command('guide')}><Send size={15} />发送引导</button>
-          <p className="mt-2 text-xs leading-5 text-slate-400">引导加入下一次模型请求后确认；暂停需等待安全边界。较早引导保存在黑板中供检索。</p>
+          <button className={`${buttonClass} mt-2 w-full justify-center bg-emerald-50`} disabled={(!active && !followupMode) || Boolean(history) || busy || !guidance.trim()} onClick={() => void command('guide')}><Send size={15} />{followupMode ? "根据引导启动关联只读审查" : "发送引导"}</button>
+          <p className="mt-2 text-xs leading-5 text-slate-400">{followupMode ? '会创建独立的只读协作任务，原任务和已有记录保留。' : '引导加入下一次模型请求后确认；暂停需等待安全边界。较早引导保存在黑板中供检索。'}</p>
           <div className="mt-3 max-h-52 space-y-2 overflow-auto">{snapshot.commands.slice().reverse().slice(0, 20).map(item => <div key={item.id} className="rounded-xl bg-slate-50 p-2 text-xs"><div className="flex justify-between"><strong>{({ guide: '引导', pause: '暂停', resume: '继续', cancel: '取消' } as Record<string, string>)[item.kind]}</strong><span>{item.kind === "guide" && item.status === "applied" ? "已注入请求" : statusLabels[item.status] || item.status} · {Object.keys(item.acknowledgements).length} 个回执</span></div><p className="mt-1 whitespace-pre-wrap text-slate-500">{item.content}</p></div>)}</div>
         </section>
         <section className="rounded-2xl border bg-white p-4"><div className="flex justify-between"><h2 className="font-semibold">{selectedAgent ? 'Agent 详情' : '节点与证据'}</h2>{selectedId && <button aria-label="取消选中节点" onClick={() => setSelectedId(null)}><X size={15} /></button>}</div>
@@ -219,7 +231,7 @@ export default function CollaborationPage() {
             : selectedEntry ? <div className="mt-3 space-y-3 text-sm"><strong>{selectedEntry.title}</strong><p className="text-xs text-slate-400">{kindLabels[selectedEntry.kind]} · {statusLabels[selectedEntry.status]} · v{selectedEntry.version}</p><pre className="max-h-[360px] overflow-auto whitespace-pre-wrap break-all rounded-xl bg-slate-50 p-3 text-xs leading-6">{selectedEntry.content}</pre>{selectedEntry.evidence_refs.length > 0 && <div><p className="mb-2 text-xs font-semibold">支持证据</p>{selectedEntry.evidence_refs.map(id => <button key={id} className="mb-1 block max-w-full truncate text-xs text-cyan-700" onClick={() => { setSelectedId(id); setShowEvidence(true); }}>{view.entries.find(entry => entry.id === id)?.title || id}</button>)}</div>}<details><summary className="cursor-pointer text-xs">来源与历史版本 · {revisions.length}</summary><pre className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap break-all text-xs">{JSON.stringify({ attributes: selectedEntry.attributes, revisions }, null, 2)}</pre></details></div>
             : <p className="mt-3 text-sm leading-6 text-slate-400">点击图中的 Agent、候选或证据查看来源和关联依据。假设与候选需要进一步复核。</p>}
         </section>
-        <section className="rounded-2xl border bg-white p-4"><h2 className="mb-3 font-semibold">各 Agent 进展</h2><div className="space-y-2">{snapshot.agents.map(agent => <button key={agent.id} onClick={() => setSelectedId(agent.id)} className="flex w-full items-start justify-between gap-2 rounded-xl bg-slate-50 p-3 text-left text-xs"><span><strong>{agent.name}</strong><span className="mt-1 block line-clamp-2 text-slate-400">{agent.summary || agent.work.objective}</span><span className="mt-1 block text-[10px] text-slate-400">{agentUsage(agent.id)} tokens（含估算）</span></span><span className="shrink-0">{statusLabels[agent.status] || agent.status}</span></button>)}</div></section>
+        <section className="rounded-2xl border bg-white p-4"><h2 className="mb-3 font-semibold">各 Agent 进展</h2><div className="space-y-2">{snapshot.agents.map(agent => <button key={agent.id} onClick={() => setSelectedId(agent.id)} className="flex w-full items-start justify-between gap-2 rounded-xl bg-slate-50 p-3 text-left text-xs"><span><strong>{agent.name}</strong><span className="mt-1 block line-clamp-2 text-slate-400">{agent.summary || agent.work.objective}</span>{!snapshot.legacy && <span className="mt-1 block text-[10px] text-slate-400">{agentUsage(agent.id)} tokens（含估算）</span>}</span><span className="shrink-0">{statusLabels[agent.status] || agent.status}</span></button>)}</div></section>
       </aside>
     </div>
   </div>;

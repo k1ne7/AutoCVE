@@ -146,6 +146,7 @@ export default function OneClickCVE() {
   const [selectedBatch, setSelectedBatch] = useState<OneClickCveBatch | null>(null);
   const [loading, setLoading] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [openWorkbenchBatch, setOpenWorkbenchBatch] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [resumingProjectId, setResumingProjectId] = useState("");
@@ -248,16 +249,25 @@ export default function OneClickCVE() {
         guidance
       );
       closeDialog();
+      setOpenWorkbenchBatch(created.id);
       setSelectedBatchId(created.id);
       setSelectedBatch(created);
       setBatches((current) => [created, ...current.filter((item) => item.id !== created.id)]);
-      toast.success("一键 CVE 任务已启动");
+      toast.success("只读协作任务已启动，代码准备完成后打开首个项目工作台");
     } catch (error) {
       toast.error(errorMessage(error, "启动一键 CVE 失败"));
     } finally {
       setStarting(false);
     }
   }
+
+  useEffect(() => {
+    if (!openWorkbenchBatch || selectedBatch?.id !== openWorkbenchBatch) return;
+    const project = selectedBatch.projects.find(item => item.agent_task_id);
+    if (!project?.agent_task_id) return;
+    setOpenWorkbenchBatch(null);
+    navigate(`/agent-audit/${project.agent_task_id}/collaboration`);
+  }, [openWorkbenchBatch, selectedBatch, navigate]);
 
   async function cancelBatch() {
     if (!selectedBatch?.id) return;
@@ -507,7 +517,7 @@ export default function OneClickCVE() {
                 <div className="min-w-0">
                   <DialogTitle className="text-[22px] font-bold tracking-normal text-slate-950">启动一键 CVE</DialogTitle>
                   <DialogDescription className="mt-1 text-sm leading-6 text-slate-600">
-                    选择目标漏洞数量，系统会持续搜索、导入并审计 GitHub 项目，直到累计发现数达到目标或候选耗尽。
+                    选择目标漏洞数量，系统会持续搜索、导入并审计 GitHub 项目，直到累计发现数达到目标或候选耗尽。新项目使用只读多 Agent 协作，候选需复核；代码准备完成后自动打开首个项目的探索链路。
                   </DialogDescription>
                 </div>
               </div>
@@ -825,6 +835,10 @@ function ProjectRow({
               </Link>
             </Button>
           )}
+          {project.agent_task_id && <Button asChild variant="outline" size="sm" className="h-12 rounded-xl border-emerald-300 bg-emerald-50 px-3">
+            <Link to={`/agent-audit/${project.agent_task_id}/collaboration`}><Eye className="h-4 w-4" />探索链路与引导</Link>
+          </Button>}
+          {!project.agent_task_id && <span className="px-2 text-xs text-slate-500">代码准备完成后显示协作链路</span>}
           {project.agent_task_id && (
             <Button asChild variant="outline" size="sm" className="h-12 rounded-xl border-[#d6e3dc] bg-white px-3 hover:bg-[#f6faf7]">
               <Link to={`/agent-audit/${project.agent_task_id}`}>

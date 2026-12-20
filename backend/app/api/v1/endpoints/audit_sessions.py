@@ -1181,5 +1181,6 @@ async def _assert_no_active_collaboration(db, session):
     from app.models.collaboration import CollaborationRun
     run = (await db.execute(select(CollaborationRun).where(
         CollaborationRun.task_id == session.task_id))).scalar_one_or_none()
-    if run and run.status in {"running", "pausing", "paused", "cancelling"}:
+    task = await db.get(AgentTask, session.task_id) if session.task_id else None
+    if (task and (task.agent_config or {}).get("execution_mode") == "collaborative") or (run and run.status in {"running", "pausing", "paused", "cancelling"}):
         raise HTTPException(409, "请在协作工作台发送引导，避免为同一 Agent 启动并发会话")

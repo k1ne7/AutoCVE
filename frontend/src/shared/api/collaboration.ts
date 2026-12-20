@@ -15,7 +15,7 @@ export interface CollaborationCommand {
   acknowledgements: Record<string, unknown>; created_at: string;
 }
 export interface CollaborationSnapshot {
-  enabled: boolean; pending?: boolean;
+  enabled: boolean; pending?: boolean; legacy?: boolean; notice?: string;
   run: { id: string; task_id: string; status: string; revision: number; settings_snapshot: Record<string, unknown> } | null;
   agents: CollaborationAgent[]; entries: BlackboardEntry[];
   relations: { id: string; source_id: string; target_id: string; kind: string }[];
@@ -80,3 +80,9 @@ export const getCollaborationHistory = async (taskId: string, sequence: number):
 export const restartCollaboration = async (taskId: string): Promise<void> => {
   await apiClient.post(`/agent-tasks/${taskId}/resume`);
 };
+
+export async function startReadonlyFollowup(taskId: string, content: string, contextEntryId?: string): Promise<{task_id:string}> {
+  return (await apiClient.post(`/collaboration/tasks/${taskId}/followup`, {
+    content, context_entry_id: contextEntryId, request_id: crypto.randomUUID(),
+  })).data;
+}

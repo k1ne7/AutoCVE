@@ -7,7 +7,7 @@ import re
 from datetime import datetime, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, BackgroundTasks
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select, func, cast, String, or_
@@ -40,9 +40,11 @@ async def owned_run(db, task_id, user):
 async def snapshot(task_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(deps.get_current_user)):
     task = await owned_task(db, task_id, user)
     run = await owned_run(db, task_id, user)
+    if run is None and not (task.agent_config or {}).get("execution_mode") == "collaborative":
+        from app.services.collaboration.legacy import snapshot as legacy_snapshot
+        return await legacy_snapshot(db,task)
     if run is None:
-        return {"enabled": task.agent_config.get("execution_mode") == "collaborative" if task.agent_config else False,
-                "pending": task.status == "pending", "run": None, "agents": [], "entries": [], "relations": [], "commands": []}
+        return {"enabled":True,"pending":True,"run":None,"agents":[],"entries":[],"relations":[],"commands":[]}
     data = await CollaborationStore().snapshot(run.id, summary=True)
     # The parent task records cancellation even if its worker died before it
     # could publish a final collaboration event. Allow explicit task recovery.
@@ -74,6 +76,12 @@ async def history(task_id: str, sequence: int = Query(ge=0), db: AsyncSession = 
 @router.get("/tasks/{task_id}/entries/{entry_id}")
 async def entry_detail(task_id: str, entry_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(deps.get_current_user)):
     run = await owned_run(db, task_id, user)
+    if run is None:
+        from app.services.collaboration.legacy import detail
+        task=await owned_task(db,task_id,user)
+        record=await detail(db,task,entry_id)
+        if record:return {"entry":record,"revisions":[]}
+        raise HTTPException(404,"Historical record not found")
     entry = await db.get(BlackboardEntry, entry_id)
     if not run or not entry or entry.run_id != run.id:
         raise HTTPException(404, "Blackboard entry not found")
@@ -227,3 +235,52 @@ async def case_history(case_id: str, db: AsyncSession = Depends(get_db), user: U
     revisions = (await db.execute(select(KnowledgeCaseRevision).where(KnowledgeCaseRevision.case_id == case_id)
                     .order_by(KnowledgeCaseRevision.version))).scalars()
     return {"items":[dump(item) for item in revisions]}
+
+class FollowupInput(BaseModel):
+    content: str = Field(min_length=1,max_length=8000)
+    request_id: str = Field(min_length=1,max_length=80)
+    context_entry_id: str | None = None
+
+
+@router.post("/tasks/{task_id}/followup",status_code=202)
+async def followup(task_id: str,payload: FollowupInput,background: BackgroundTasks,
+                   db: AsyncSession=Depends(get_db),user: User=Depends(deps.get_current_user)):
+    from uuid import uuid4
+    import copy
+    from app.api.v1.endpoints.agent_tasks import _schedule_agent_task
+    parent=await owned_task(db,task_id,user)
+    await db.execute(select(AgentTask.id).where(AgentTask.id==parent.id).with_for_update())
+    prior=await db.scalar(select(AgentTask).where(AgentTask.created_by==user.id,
+        AgentTask.agent_config["collaboration_parent_task_id"].as_string()==parent.id,
+        AgentTask.agent_config["followup_request_id"].as_string()==payload.request_id))
+    if prior:return {"task_id":prior.id,"parent_task_id":parent.id,"status":prior.status}
+    content=payload.content.strip()
+    if not content:raise HTTPException(400,"引导内容不能为空")
+    if payload.context_entry_id:
+        from app.services.collaboration.legacy import detail
+        record=await detail(db,parent,payload.context_entry_id)
+        if record is None:
+            run=await owned_run(db,parent.id,user)
+            candidate=await db.get(BlackboardEntry,payload.context_entry_id)
+            if run and candidate and candidate.run_id==run.id:record=dump(candidate)
+        if record is None:raise HTTPException(404,"Historical record not found")
+        content+="\n历史记录仅供参考，请重新读取代码核对："+record["title"]+"\n"+record["content"][:4000]
+    scope=copy.deepcopy(parent.audit_scope or {})
+    scope.pop("one_click_cve",None)
+    scope["user_instructions"]=str(scope.get("user_instructions") or "")+"\n操作者追加的只读审查要求：\n"+content
+    task=AgentTask(id=str(uuid4()),project_id=parent.project_id,created_by=user.id,
+        name=(parent.name or "审计")[:240]+" · 只读后续审查",version_label=parent.version_label,
+        branch_name=parent.branch_name,version_tag=parent.version_tag,commit_sha=parent.commit_sha,
+        repository_url_snapshot=parent.repository_url_snapshot,target_files=copy.deepcopy(parent.target_files),
+        exclude_patterns=copy.deepcopy(parent.exclude_patterns),max_iterations=parent.max_iterations,
+        timeout_seconds=parent.timeout_seconds,verification_level="analysis_only",audit_scope=scope,
+        status=AgentTaskStatus.PENDING,agent_config={"execution_mode":"collaborative","finding_runtime_stack":"runtime",
+            "collaboration_concurrency":3,"collaboration_parent_task_id":parent.id,"followup_request_id":payload.request_id})
+    db.add(task);await db.commit()
+    try:
+        await _schedule_agent_task(background,task.id,attempt=str(uuid4()),unlimited=task.timeout_seconds==0)
+    except Exception as exc:
+        task.status=AgentTaskStatus.FAILED;task.error_message="后续只读审查入队失败"
+        await db.commit()
+        raise HTTPException(503,"后续审查入队失败，原任务保留") from exc
+    return {"task_id":task.id,"parent_task_id":parent.id,"status":task.status}

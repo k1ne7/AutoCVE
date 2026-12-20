@@ -507,7 +507,7 @@ async def test_wait_for_task_completion_cancels_agent_task_when_batch_is_cancell
 
 
 @pytest.mark.asyncio
-async def test_create_agent_task_uses_fifty_minute_timeout():
+async def test_create_agent_task_uses_readonly_collaboration_without_timeout():
     candidate = GitHubRepositoryCandidate(
         full_name="demo/project",
         repository_url="https://github.com/demo/project",
@@ -559,6 +559,9 @@ async def test_create_agent_task_uses_fifty_minute_timeout():
     await engine.dispose()
 
     assert task.timeout_seconds == 0
+    assert task.agent_config['execution_mode'] == 'collaborative'
+    assert task.agent_config['collaboration_concurrency'] == 3
+    assert task.verification_level == 'analysis_only'
 
 
 @pytest.mark.asyncio

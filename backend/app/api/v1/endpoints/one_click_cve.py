@@ -349,6 +349,7 @@ async def resume_one_click_cve_project(
     batch_project_id: str,
     db: AsyncSession = Depends(deps.get_db),
     current_user: User = Depends(deps.get_current_user),
+    background_tasks: BackgroundTasks = None,
 ) -> AuditSessionResumeResponse:
     batch = await _get_owned_batch(batch_id, db, current_user)
     project = await db.scalar(
@@ -361,6 +362,14 @@ async def resume_one_click_cve_project(
         raise HTTPException(status_code=404, detail="One-click CVE project not found")
     if not project.agent_task_id:
         raise HTTPException(status_code=409, detail="Project has no audit task to resume")
+    task = await db.get(AgentTask,project.agent_task_id)
+    if task and (task.agent_config or {}).get("execution_mode") == "collaborative":
+        from app.api.v1.endpoints.agent_tasks import resume_agent_task
+        await resume_agent_task(task.id,background_tasks or BackgroundTasks(),db,current_user)
+        project.status=OneClickCveProjectStatus.AUDITING
+        project.error_message=None
+        await db.commit()
+        return AuditSessionResumeResponse(session_id=task.id,status="running",message="只读协作任务已继续")
     session = await db.scalar(
         select(AuditSession)
         .where(AuditSession.task_id == project.agent_task_id, AuditSession.runtime_stack == "runtime")
@@ -402,6 +411,8 @@ async def _decorate_batch_resume_state(db: AsyncSession, batch: OneClickCveBatch
     task_ids = [str(project.agent_task_id) for project in projects if project.agent_task_id]
     if not task_ids:
         return
+    task_rows=(await db.execute(select(AgentTask).where(AgentTask.id.in_(task_ids)))).scalars().all()
+    task_map={str(task.id):task for task in task_rows}
     sessions = list(
         (
             await db.execute(
@@ -440,6 +451,11 @@ async def _decorate_batch_resume_state(db: AsyncSession, batch: OneClickCveBatch
     for attempt in attempts:
         latest_attempt.setdefault(attempt.session_id, attempt)
     for project in projects:
+        task=task_map.get(str(project.agent_task_id))
+        if task and (task.agent_config or {}).get("execution_mode") == "collaborative":
+            project.can_resume=task.status in {"failed","cancelled","paused"}
+            project.resume_status="running" if task.status=="running" else "queued" if task.status=="pending" else task.status
+            continue
         session = latest_by_task.get(str(project.agent_task_id))
         if session is None:
             continue

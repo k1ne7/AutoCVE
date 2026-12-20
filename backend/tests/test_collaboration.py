@@ -442,3 +442,87 @@ async def test_create_collaborative_task_is_explicit_and_persists_its_runtime_co
             'collaboration_concurrency':10})
         assert invalid.status_code==422
         assert schedule.await_count==1
+
+
+@pytest.mark.asyncio
+async def test_completed_readonly_session_cannot_restart_through_full_tool_runtime(store):
+    from fastapi import HTTPException
+    from app.api.v1.endpoints.audit_sessions import _assert_no_active_collaboration
+    async with store.sessions() as db:
+        task=await db.get(AgentTask,'task')
+        task.agent_config={'execution_mode':'collaborative'}
+        task.status='completed'
+        await db.commit()
+        with pytest.raises(HTTPException) as exc:
+            await _assert_no_active_collaboration(db,SimpleNamespace(task_id='task'))
+        assert exc.value.status_code==409
+
+
+@pytest.mark.asyncio
+async def test_oneclick_resume_dispatches_to_collaboration_without_legacy_session(store,monkeypatch):
+    from fastapi import BackgroundTasks
+    from unittest.mock import AsyncMock
+    from app.api.v1.endpoints import one_click_cve as api,agent_tasks
+    from app.models.one_click_cve import OneClickCveBatch,OneClickCveBatchProject
+    resume=AsyncMock()
+    monkeypatch.setattr(agent_tasks,'resume_agent_task',resume)
+    async with store.sessions() as db:
+        task=await db.get(AgentTask,'task');task.status='cancelled'
+        task.agent_config={'execution_mode':'collaborative'}
+        db.add(OneClickCveBatch(id='batch',user_id='owner',requested_count=1,status='completed'))
+        await db.flush()
+        db.add(OneClickCveBatchProject(id='batch-project',batch_id='batch',project_id='project',agent_task_id='task',
+            github_full_name='local/fixture',repository_url='https://example.test/local/fixture',status='cancelled'))
+        await db.commit()
+        result=await api.resume_one_click_cve_project('batch','batch-project',db,SimpleNamespace(id='owner'),BackgroundTasks())
+        assert result.status=='running'
+        resume.assert_awaited_once()
+        assert (await db.get(OneClickCveBatchProject,'batch-project')).status=='auditing'
+
+
+@pytest.mark.asyncio
+async def test_legacy_projection_reads_real_records_without_creating_a_run(store,monkeypatch):
+    from app.api.v1.endpoints import collaboration as api
+    from app.models.audit_session import AuditSession,AuditToolCall
+    from app.models.collaboration import CollaborationRun
+    async with store.sessions() as db:
+        db.add(AuditSession(id='old-session',task_id='task',project_id='project',state='failed'))
+        await db.flush()
+        db.add(AuditToolCall(id='old-tool',session_id='old-session',turn_id='t',sequence=1,tool_use_id='call',
+            tool_name='Read',status='completed',input_payload={'file_path':'demo.py'},output_payload={'text':'source'}))
+        await db.commit()
+    async with store.sessions() as db:
+        result=await api.snapshot('task',db,SimpleNamespace(id='owner'))
+        assert result['legacy'] is True and result['agents'][0]['session_id']=='old-session'
+        evidence=next(item for item in result['entries'] if item['kind']=='evidence')
+        value=await api.entry_detail('task',evidence['id'],db,SimpleNamespace(id='owner'))
+        assert 'demo.py' in value['entry']['content']
+        assert await db.scalar(select(CollaborationRun.id)) is None
+        with pytest.raises(Exception) as exc:
+            await api.entry_detail('task',evidence['id'],db,SimpleNamespace(id='intruder'))
+        assert exc.value.status_code==404
+
+
+@pytest.mark.asyncio
+async def test_guided_followup_preserves_original_and_is_idempotent(store,monkeypatch):
+    from fastapi import BackgroundTasks
+    from unittest.mock import AsyncMock
+    from app.api.v1.endpoints import collaboration as api,agent_tasks
+    schedule=AsyncMock();monkeypatch.setattr(agent_tasks,'_schedule_agent_task',schedule)
+    async with store.sessions() as db:
+        parent=await db.get(AgentTask,'task');parent.status='completed'
+        parent.audit_scope={'one_click_cve':{'batch_id':'old-batch'},'user_instructions':'original scope'}
+        await db.commit()
+    async with store.sessions() as db:
+        payload=api.FollowupInput(content='核对对象归属并记录证据',request_id='once')
+        first=await api.followup('task',payload,BackgroundTasks(),db,SimpleNamespace(id='owner'))
+        second=await api.followup('task',payload,BackgroundTasks(),db,SimpleNamespace(id='owner'))
+        assert first['task_id']==second['task_id']
+        child=await db.get(AgentTask,first['task_id'])
+        assert child.agent_config['execution_mode']=='collaborative'
+        assert child.verification_level=='analysis_only'
+        assert 'one_click_cve' not in child.audit_scope
+        assert '核对对象归属' in child.audit_scope['user_instructions']
+        parent=await db.get(AgentTask,'task')
+        assert parent.status=='completed' and parent.audit_scope['one_click_cve']['batch_id']=='old-batch'
+        schedule.assert_awaited_once()
